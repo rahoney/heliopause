@@ -106,13 +106,16 @@ func (s *InspectService) Inspect(ctx context.Context, request InspectRequest) (d
 	checks = append(checks, inspection.Executions()...)
 	evidence := append(verification.Evidence(), inspection.Evidence()...)
 	ports.ReportProgress(ctx, ports.Progress{Stage: "evidence"})
-	references, err := recordInspectionEvidence(ctx, s.evidence, runID, evidence, checks...)
+	references, err := s.evidence.Record(ctx, runID, evidence, checks...)
 	if err != nil {
 		return failRun(run, request.reference, artifact, checks, nil, "EVIDENCE_RECORD_FAILED", "Evidence recording failed.", fmt.Errorf("record Evidence: %w", err), plans...)
 	}
 	policyInput, err := domain.NewPolicyInput(runID, artifact, verification, inspection, references, plans...)
 	if err != nil {
 		return failRun(run, request.reference, artifact, checks, references, "POLICY_INPUT_INVALID", "Policy input construction failed.", fmt.Errorf("construct Policy input: %w", err), plans...)
+	}
+	if err := noteInspectionCompletion(ctx, policyInput, checks); err != nil {
+		return failRun(run, request.reference, artifact, checks, references, "EVIDENCE_RECORD_FAILED", "Inspection resource state recording failed.", err, plans...)
 	}
 	ports.ReportProgress(ctx, ports.Progress{Stage: "policy"})
 	decision, err := s.policy.Evaluate(policyInput)
@@ -235,23 +238,18 @@ func recordFailedInspection(ctx context.Context, store ports.Evidence, run domai
 	return checks, refs, errors.Join(partialErr, err)
 }
 
-// The existing application owner, rather than a filesystem adapter, interprets
-// check completion. Finalization still waits for the outer command/transactions.
-func recordInspectionEvidence(ctx context.Context, store ports.Evidence, run domain.RunID, facts []domain.Evidence, checks ...domain.CheckExecution) ([]domain.EvidenceReference, error) {
-	refs, err := store.Record(ctx, run, facts, checks...)
-	if err != nil {
-		return refs, err
-	}
+// Only validated Policy input can establish completion for input cleanup.
+// Finalization still waits for the outer command and its transactions.
+func noteInspectionCompletion(ctx context.Context, input domain.PolicyInput, checks []domain.CheckExecution) error {
 	if lifetime, ok := ports.StorageFromContext(ctx).(ports.InspectionStorage); ok {
 		complete := len(checks) != 0
 		for _, check := range checks {
 			if check.Required() && check.Status() != domain.ExecutionCompleted {
 				complete = false
+				break
 			}
 		}
-		if err := lifetime.NoteInspection(ctx, run, complete); err != nil {
-			return refs, err
-		}
+		return lifetime.NoteInspection(ctx, input.RunID(), complete)
 	}
-	return refs, nil
+	return nil
 }

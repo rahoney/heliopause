@@ -1,6 +1,6 @@
 # Heliopause Artifact Airlock
 
-현재 복구본은 `9a9183e`이며 일반 검증과 CUDA 3종 검증, D5 독립 검토를 통과했다. 기본 작업 경로를 이 복구본으로 전환했다. 남은 설계 요구와 환경 정리는 [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태)를 따른다.
+복구 기준 `9a9183e`는 일반 검증과 CUDA 3종 검증, D5 독립 검토를 통과했다. S04 착수에 필요한 검사 계획과 기본 자원 수명 연결을 로컬에서 검증했다. 현재 순서는 [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태)를 따른다.
 
 
 외부 Software Artifact와 package를 목표 개발 환경에 설치하기 전에 출처·identity·무결성과 정적·동적 행위를 검사하고, Policy가 허용한 정확한 Artifact만 trusted Promotion하는 도구의 실용성을 탐색한다.

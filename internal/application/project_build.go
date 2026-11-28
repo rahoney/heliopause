@@ -113,7 +113,7 @@ func (s *ProjectBuildService) Build(ctx context.Context, install domain.InstallC
 	checks = append([]domain.CheckExecution{verification.Execution()}, report.Inspection().Executions()...)
 	facts := append(verification.Evidence(), report.Inspection().Evidence()...)
 	ports.ReportProgress(ctx, ports.Progress{Stage: "evidence"})
-	refs, err = recordInspectionEvidence(ctx, s.evidence, runID, facts, checks...)
+	refs, err = s.evidence.Record(ctx, runID, facts, checks...)
 	if err != nil {
 		r, e := failRun(run, reference, inputs.Source(), checks, nil, "EVIDENCE_RECORD_FAILED", "Build Evidence recording failed.", err, plans...)
 		return r, published, e
@@ -121,6 +121,10 @@ func (s *ProjectBuildService) Build(ctx context.Context, install domain.InstallC
 	input, err := domain.NewPolicyInput(runID, inputs.Source(), verification, report.Inspection(), refs, plans...)
 	if err != nil {
 		r, e := failRun(run, reference, inputs.Source(), checks, refs, "POLICY_INPUT_INVALID", "Build Policy input is invalid.", err, plans...)
+		return r, published, e
+	}
+	if err := noteInspectionCompletion(ctx, input, checks); err != nil {
+		r, e := failRun(run, reference, inputs.Source(), checks, refs, "EVIDENCE_RECORD_FAILED", "Build inspection resource state recording failed.", err, plans...)
 		return r, published, e
 	}
 	decision, err := s.policy.Evaluate(input)

@@ -401,7 +401,7 @@ func (s *InstallInspectService) inspectAcquiredDependency(ctx context.Context, o
 	if len(additionalChecks) == 0 {
 		evidence = append(evidence, additionalEvidence...)
 	}
-	references, err := recordInspectionEvidence(ctx, s.evidence, runID, evidence, checks...)
+	references, err := s.evidence.Record(ctx, runID, evidence, checks...)
 	if err != nil {
 		return domain.DependencyInspection{}, fail("EVIDENCE_RECORD_FAILED", err)
 	}
@@ -409,6 +409,9 @@ func (s *InstallInspectService) inspectAcquiredDependency(ctx context.Context, o
 	input, err := domain.NewPolicyInput(runID, artifact, verification, inspection, references, plans...)
 	if err != nil {
 		return domain.DependencyInspection{}, fail("POLICY_INPUT_INVALID", err)
+	}
+	if err := noteInspectionCompletion(ctx, input, checks); err != nil {
+		return domain.DependencyInspection{}, fail("EVIDENCE_RECORD_FAILED", err)
 	}
 	ports.ReportProgress(ctx, ports.Progress{Stage: "policy"})
 	decision, err := s.entryPolicy.Evaluate(input)
@@ -474,7 +477,7 @@ func (s *InstallInspectService) inspectDependency(ctx context.Context, operation
 	checks = append(checks, inspection.Executions()...)
 	current.checks = checks
 	evidence := append(verification.Evidence(), inspection.Evidence()...)
-	references, err := recordInspectionEvidence(ctx, s.evidence, runID, evidence, checks...)
+	references, err := s.evidence.Record(ctx, runID, evidence, checks...)
 	if err != nil {
 		return domain.DependencyInspection{}, DependencyPolicyDiagnostic{}, fail("EVIDENCE_RECORD_FAILED", err)
 	}
@@ -482,6 +485,9 @@ func (s *InstallInspectService) inspectDependency(ctx context.Context, operation
 	input, err := domain.NewPolicyInput(runID, artifact, verification, inspection, references, plans...)
 	if err != nil {
 		return domain.DependencyInspection{}, DependencyPolicyDiagnostic{}, fail("POLICY_INPUT_INVALID", err)
+	}
+	if err := noteInspectionCompletion(ctx, input, checks); err != nil {
+		return domain.DependencyInspection{}, DependencyPolicyDiagnostic{}, fail("EVIDENCE_RECORD_FAILED", err)
 	}
 	ports.ReportProgress(ctx, ports.Progress{Stage: "policy"})
 	decision, err := s.entryPolicy.Evaluate(input)

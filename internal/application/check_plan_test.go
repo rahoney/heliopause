@@ -7,6 +7,7 @@ import (
 
 	"github.com/rahoney/heliopause/internal/application"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/policy"
 	"github.com/rahoney/heliopause/internal/testutil/fakeworkflow"
 )
@@ -163,5 +164,57 @@ func TestInspectDeclarationCancellationPreservesCause(t *testing.T) {
 	}
 	if result.Status() != domain.OperationFailed || fixture.declared != 1 || len(fixture.Calls()) != 2 {
 		t.Fatal("checks ran after declaration cancellation")
+	}
+}
+
+type inspectionLifetimeFixture struct {
+	ports.Storage
+	completed []domain.RunID
+}
+
+func (f *inspectionLifetimeFixture) NoteInspection(_ context.Context, run domain.RunID, complete bool) error {
+	if complete {
+		f.completed = append(f.completed, run)
+	}
+	return nil
+}
+
+func TestInspectStorageCompletionRequiresExactCheckPlan(t *testing.T) {
+	for _, mode := range []string{"complete", "missing", "wrong-profile"} {
+		t.Run(mode, func(t *testing.T) {
+			base, err := fakeworkflow.New(fakeworkflow.Safe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile, _ := domain.CheckProfileDigest("declared-fixture-v1", "")
+			fixture := &declaredInspectFixture{Ports: base, mode: mode, profile: profile}
+			service, err := application.NewInspectService(fixture, fixture, fixture, fixture, policy.M3{}, domain.NewOperationID, domain.NewRunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reference, err := fixture.Reference()
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, err := application.NewInspectRequest(reference)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lifetime := &inspectionLifetimeFixture{}
+			result, err := service.Inspect(ports.WithStorage(context.Background(), lifetime), request)
+			if len(result.Evidence()) == 0 {
+				t.Fatal("inspection evidence was lost")
+			}
+			if mode == "complete" {
+				run, ok := result.RunID()
+				if err != nil || !ok || len(lifetime.completed) != 1 || lifetime.completed[0] != run {
+					t.Fatalf("valid plan did not complete storage for its exact Run: %v", err)
+				}
+				return
+			}
+			if err == nil || result.Status() != domain.OperationFailed || len(lifetime.completed) != 0 {
+				t.Fatalf("rejected plan completed storage: status=%v complete=%v err=%v", result.Status(), lifetime.completed, err)
+			}
+		})
 	}
 }

@@ -125,7 +125,7 @@ func (s *InstallInspectService) inspectDependencyBatch(ctx context.Context, oper
 		checks := append([]domain.CheckExecution{item.verification.Execution()}, report.Executions()...)
 		item.checks = checks
 		evidence := append(item.verification.Evidence(), report.Evidence()...)
-		references, err := recordInspectionEvidence(ctx, s.evidence, item.runID, evidence, checks...)
+		references, err := s.evidence.Record(ctx, item.runID, evidence, checks...)
 		if err != nil {
 			return failPending("EVIDENCE_RECORD_FAILED", err)
 		}
@@ -133,6 +133,9 @@ func (s *InstallInspectService) inspectDependencyBatch(ctx context.Context, oper
 		input, err := domain.NewPolicyInput(item.runID, item.artifact, item.verification, report, references, item.plans...)
 		if err != nil {
 			return failPending("POLICY_INPUT_INVALID", err)
+		}
+		if err := noteInspectionCompletion(ctx, input, checks); err != nil {
+			return failPending("EVIDENCE_RECORD_FAILED", err)
 		}
 		ports.ReportProgress(ctx, ports.Progress{Stage: "policy"})
 		decision, err := s.entryPolicy.Evaluate(input)
