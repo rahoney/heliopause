@@ -1,6 +1,6 @@
 # Heliopause Artifact Airlock Project Decisions
 
-현재 복구 실행: R4의 기존 S02/S03·후손 종료 관찰 묶음은 실제 부모 20개와 packaging 정상·관찰 미완료·취소 3개를 통과했다. D3 강제 종료 복구와 R4 전체는 OPEN이다. [R4 통합 증거](./docs/planning/evidence/recovery-20261115/r4-native-20261118.md)와 [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태)를 따른다.
+현재 복구본은 `9a9183e`다. R8과 D5를 완료했고 옛 구현과 생성물을 기본 작업 경로에서 분리했다. S04 내용 검사는 실제 요구에 필요한 범위에서 구현을 검토한다. [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태) · [임시 보류 메모](./docs/planning/evidence/recovery-20261115/r8-deferred-cleanup-temporary.txt)
 
 
 이 문서는 확정된 설계 결정과 canonical 문서 링크를 기록하는 결정 색인이다. 상세 설계와 사용자 원문은 [Documentation Guide](./docs/README.md)를 통해 canonical leaf 문서에서 확인한다. 현재 milestone/work item 진행 상태는 [Current Work Queue](./docs/planning/02-current-work-queue.md)가 유일한 canonical owner다.

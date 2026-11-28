@@ -1,6 +1,6 @@
 # Heliopause Artifact Airlock
 
-현재 복구 실행: R4의 기존 S02/S03·후손 종료 관찰 묶음은 실제 부모 20개와 packaging 정상·관찰 미완료·취소 3개를 통과했다. D3 강제 종료 복구와 R4 전체는 OPEN이다. [R4 통합 증거](./docs/planning/evidence/recovery-20261115/r4-native-20261118.md)와 [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태)를 따른다.
+현재 복구본은 `9a9183e`이며 일반 검증과 CUDA 3종 검증, D5 독립 검토를 통과했다. 기본 작업 경로를 이 복구본으로 전환했다. 남은 설계 요구와 환경 정리는 [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태)를 따른다.
 
 
 외부 Software Artifact와 package를 목표 개발 환경에 설치하기 전에 출처·identity·무결성과 정적·동적 행위를 검사하고, Policy가 허용한 정확한 Artifact만 trusted Promotion하는 도구의 실용성을 탐색한다.

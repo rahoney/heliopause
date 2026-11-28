@@ -2,7 +2,7 @@
 
 ## R5 — 358adf9 복구 재개 (현재 상태)
 
-단일 active item은 M13-004 복구의 R4 독립 S02/S03·후손 drain 선별 준비(U1 미채택)다. R3는 로컬 기능 범위를 검증했으며 큰 K/전체 qualification은 OPEN이다. 아래 과거 기록은 당시 범위이고 현재 재개는 이 절 마지막 줄을 따른다.
+R8과 D5를 완료했다. 이 절의 이전 단계 기록은 당시 범위이며, 기본 작업 경로와 남은 요구는 마지막 줄부터 확인한다.
 
 - R0-A 최소 실제 확인 완료: clean358/tree e1cac135의 packaging25 required3·ALLOW·승격·import PASS22.916s, 실제 observation observer 종료 거부 PASS20.834s. 현재 개발 설치14파일/서비스 원복·Docker 신규 잔여0/기존 network 보존. 원본 보존: `/home/winamp/haa-preserve-20261115/increments/20261115T094952.338045Z-r0a-local-integration/RESULT.md`. 전체 profile qualification 완료로 표시하지 않는다.
 - 재구성 위치: `milestone/m13-recovery-r1`, `/tmp/haa-recovery-r1-20261115`, 진입358adf9/tree e1cac135. 원래 개발 브랜치/미커밋 변경과 R0 pure worktree는 보존한다. 승인된 23번 계획은 원래 개발 작업 트리의 `docs/planning/23-recovery-stage1-plan.md`를 외부 Read로 사용한다.
@@ -181,6 +181,12 @@
 - R4 D3_D5_LAUNCH_BOUNDARY_CORRECTION: 독립 검토가 이전 관찰 기동 fail/no-spawn 구분과 observer 종료 뒤 보류된 시작 취소를 확인 요청. 기존 Launcher가 OS child를 시작하지 않았음을 확인하는 실패만 표시, 기존 `CancelRecoveryObserver`의 endpoint 증거 대사를 사용. 실제 소유 observer child 종료 채널을 기존 명령 context 취소에 연결한다. exact ID 회수/UNKNOWN 원장 거부는 유지. 동일 보호 연결로 정상/observer 종료 회귀를 재측정한다.
 
 - R4 D3_KEEPER_EXISTING_RUNTIME_TEST: D5의 keeper stop 뒤 slice 재개는 기존 태그 `haa_local_runtime`의 실제 systemd keeper 시험에 정해진 한 사례만 추가한다. 동일 고정 executor와 원래 정상 종료도 유지하며 task-owned 무작위 slice만 사용한다. 제품 변경 없음.
+
+- R5/R8 **복구 소스 및 작업 폴더 전환 완료**. 최종 `9a9183e/a2026f90…`의 CI486 일반·CPU·Go·Apple Silicon, CI487 cu130, CI488 cu132, CI492 cu126과 D5 독립 APPROVE를 확인했다. 기존 CI448 시험 126개와 하위 231개를 보존했다. 기본 폴더는 이 tree를 사용한다. 옛 변경 37개를 복원 검증해 보관하고, 중복 미추적 소스 9개를 제거했으며, 옛 원본 입력은 작업 경로 밖으로 옮겼다. S04의 구형 구현은 종료하고, 실제 내용 검사 요구의 구현·연결·검증·수용은 OPEN이다. [정리 원장과 임시 보류 메모](./evidence/recovery-20261115/r8-deferred-cleanup-temporary.txt)
+
+- R5/R8 **공유 개발 설치 전환 보류**. 복구본 고정 gVisor 번들로 맞춘 뒤 `doctor`의 런타임 5항목이 통과했다. 실제 `packaging@25.0`은 systemd 관찰 디렉터리 접근에서 거부됐다. 이전 D3 단위 검증과 같은 `EACCES`·읽기 전용 마운트를 확인했다. 보호 자원과 원장이 비어 있을 때 14개 설치 파일을 원복하고 서비스 기동을 확인했다. 다음은 공유 개발 서비스 권한 변경 승인과 정상 설치·강제 종료 회수 확인이다. [정리 원장과 임시 보류 메모](./evidence/recovery-20261115/r8-deferred-cleanup-temporary.txt)
+
+- R5/R8 **WSL 개발 설치 전환·Semgrep 제거 완료**. 승인된 로컬 systemd 설정에서 `/usr/local/bin/helox`가 `9a9183e`를 실행한다. `doctor` 런타임 5항목, 실제 `packaging@25.0`의 필수 3검사·ALLOW·반입·import를 확인했다. 검사 중 CLI를 강제 종료하면 반입 없이 원장·관찰기·격리 자원이 회수됐고, 같은 대상의 후속 설치도 통과했다. 옛 Semgrep 바이너리·규칙과 임시 원복 사본을 제거했다. S04는 실제 내용 검사 요구의 구현·연결·검증·수용이 남아 있다. [정리 원장](./evidence/recovery-20261115/r8-deferred-cleanup-temporary.txt)
 
 ## 1. 현재 상태
 
