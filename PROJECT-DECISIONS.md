@@ -1,6 +1,6 @@
 # Heliopause Artifact Airlock Project Decisions
 
-현재 복구본은 `9a9183e`다. R8과 D5를 완료했고 옛 구현과 생성물을 기본 작업 경로에서 분리했다. S04 내용 검사는 실제 요구에 필요한 범위에서 구현을 검토한다. [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태) · [임시 보류 메모](./docs/planning/evidence/recovery-20261115/r8-deferred-cleanup-temporary.txt)
+현재 복구본은 `9a9183e`다. R8과 D5를 완료했고 옛 구현과 생성물을 기본 작업 경로에서 분리했다. 보강은 Go의 두 번째 격리 환경과 전후 상태 증거, 지원 경로별 조건 대조부터 이어간다. [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태) · [계획 대조표](./docs/planning/evidence/recovery-20261115/r8-plan-coverage.tsv)
 
 
 이 문서는 확정된 설계 결정과 canonical 문서 링크를 기록하는 결정 색인이다. 상세 설계와 사용자 원문은 [Documentation Guide](./docs/README.md)를 통해 canonical leaf 문서에서 확인한다. 현재 milestone/work item 진행 상태는 [Current Work Queue](./docs/planning/02-current-work-queue.md)가 유일한 canonical owner다.
