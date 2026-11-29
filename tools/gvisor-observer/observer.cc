@@ -7140,6 +7140,7 @@ int main(int argc, char** argv) {
     size_t normalized_records = 0;
     // Diagnostic counters only; the existing charge and limit stay unchanged.
     size_t close_records = 0, fcntl_records = 0, raw_records = 0, other_records = 0;
+    bool handshaken = false;
     bool fault = false;
   };
   constexpr size_t kMaxConcurrentRemoteStreams = 8;
@@ -7282,6 +7283,30 @@ int main(int argc, char** argv) {
       const short events = descriptors[2 + peers.size() + index].revents;
       if (events == 0) continue;
       RemoteStream& stream = *remote_streams.at(client);
+      if (!stream.handshaken) {
+        // Read the first frame only when this peer is ready. A pending
+        // handshake must not block established streams or the control socket.
+        if ((events & POLLIN) != 0) {
+          char handshake[1024];
+          const ssize_t size = recv(client, handshake, sizeof(handshake), MSG_TRUNC | MSG_DONTWAIT);
+          if (size < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+          gvisor::common::Handshake incoming;
+          if (size > 0 && size <= static_cast<ssize_t>(sizeof(handshake)) &&
+              incoming.ParseFromArray(handshake, size) && incoming.version() == kProtocolVersion) {
+            gvisor::common::Handshake outgoing;
+            outgoing.set_version(kProtocolVersion);
+            std::string encoded;
+            outgoing.SerializeToString(&encoded);
+            if (send(client, encoded.data(), encoded.size(), MSG_DONTWAIT | MSG_NOSIGNAL) == static_cast<ssize_t>(encoded.size())) {
+              stream.handshaken = true;
+              continue;
+            }
+          }
+        }
+        close(client);
+        remote_streams.erase(client);
+        continue;
+      }
       bool terminal = false;
       if ((events & POLLIN) != 0) {
         char event[kMaxEventSize];
@@ -7373,22 +7398,6 @@ int main(int argc, char** argv) {
       const int client = accept(listener, nullptr, nullptr);
       if (client < 0) err(1, "accept remote");
       if (remote_streams.size() >= kMaxConcurrentRemoteStreams) {
-        close(client);
-        continue;
-      }
-      char handshake[1024];
-      const ssize_t size = recv(client, handshake, sizeof(handshake), MSG_TRUNC);
-      gvisor::common::Handshake incoming;
-      if (size <= 0 || size > static_cast<ssize_t>(sizeof(handshake)) ||
-          !incoming.ParseFromArray(handshake, size) || incoming.version() != kProtocolVersion) {
-        close(client);
-        continue;
-      }
-      gvisor::common::Handshake outgoing;
-      outgoing.set_version(kProtocolVersion);
-      std::string encoded;
-      outgoing.SerializeToString(&encoded);
-      if (send(client, encoded.data(), encoded.size(), 0) != static_cast<ssize_t>(encoded.size())) {
         close(client);
         continue;
       }

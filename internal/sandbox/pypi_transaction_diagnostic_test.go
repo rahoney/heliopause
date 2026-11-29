@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,60 @@ import (
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
+
+func TestPythonPhaseStartupRecordsFailedVolumeCheck(t *testing.T) {
+	var diagnostics bytes.Buffer
+	observer := &SharedObserver{diagnostic: &diagnostics}
+	tx := &pythonTransactionExecutor{
+		backend:  &PythonDynamicBackend{runner: &recordingRunner{}},
+		observer: observer,
+	}
+	phase, err := tx.startPhase(context.Background(), phaseObservation, 2)
+	if phase != nil || err == nil || err.Error() != "python transaction volume is unavailable" {
+		t.Fatalf("failed setup changed outcome: %+v %v", phase, err)
+	}
+	tx.writePhaseSetupFailure()
+	if !strings.Contains(diagnostics.String(), "phase=observation ordinal=2 stage=volume_verify reason=COMMAND_ERROR") {
+		t.Fatalf("missing setup diagnostic: %q", diagnostics.String())
+	}
+}
+
+func TestBoundaryReadinessKeepsAuthorityCause(t *testing.T) {
+	ctx := context.Background()
+	secret := "private command output"
+	runner := &recordingRunner{errors: []error{errors.Join(errObserverAuthorityAmbiguous, errors.New(secret))}}
+	err := awaitBoundaryHelper(ctx, runner, strings.Repeat("a", 64))
+	if err == nil || err.Error() != "sandbox boundary helper is unavailable" || pythonCommandErrorReason(err) != "OBSERVER_AUTHORITY_AMBIGUOUS" ||
+		errors.Is(err, errObserverAuthorityAmbiguous) {
+		t.Fatalf("readiness dropped the authority cause or exposed command output: %v", err)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("retried an ambiguous readiness operation: %d calls", len(runner.calls))
+	}
+}
+
+func TestPythonReadinessIdentifiesSharedMountFault(t *testing.T) {
+	var diagnostics bytes.Buffer
+	origin := strings.Repeat("a", 64)
+	starting := strings.Repeat("b", 64)
+	observer := &SharedObserver{
+		fault:      observerFault{reason: "STREAM_FAULT", site: "DROPPED_COUNT", stream: origin},
+		diagnostic: &diagnostics,
+	}
+	runner := &recordingRunner{}
+	stage, err := pythonPhaseReadinessFailure(context.Background(), runner, observer, starting, false, nil)
+	if stage != "mount_anchors" || err == nil || len(runner.calls) != 1 {
+		t.Fatalf("setup lost its first failure or continued past it: stage=%s cause=%v calls=%v", stage, err, runner.calls)
+	}
+	tx := &pythonTransactionExecutor{observer: observer}
+	tx.retainPhaseSetupFailure(phaseObservation, 2, stage, err)
+	tx.retainPhaseSetupFailure(phaseAnchor, 1, "transition_end", context.DeadlineExceeded)
+	tx.writePhaseSetupFailure()
+	want := "python_phase_setup_failure phase=observation ordinal=2 stage=mount_anchors reason=STREAM_FAULT fault_site=DROPPED_COUNT fault_stream=" + origin + "\n"
+	if got := diagnostics.String(); got != want {
+		t.Fatalf("setup diagnostic = %q, want %q", got, want)
+	}
+}
 
 type terminationDiagnosticClient struct {
 	lease ObservationResourceLease

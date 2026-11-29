@@ -121,16 +121,19 @@ func boundaryReadinessArguments(containerID string, responder ...bool) []string 
 // awaitBoundaryHelper is a bounded readiness check. It never invokes an
 // unwrapped docker exec: the first executable transition is the HAA helper.
 func awaitBoundaryHelper(ctx context.Context, runner CommandRunner, containerID string, responder ...bool) error {
-	if runner == nil || !containerIDPattern.MatchString(containerID) || len(responder) > 1 {
+	if ctx == nil || runner == nil || !containerIDPattern.MatchString(containerID) || len(responder) > 1 {
 		return errors.New("sandbox boundary helper runner is unavailable")
 	}
+	var lastErr error
 	for attempt := 0; attempt < 20; attempt++ {
-		if _, err := runner.Output(ctx, "docker", boundaryReadinessArguments(containerID, responder...)...); err == nil {
+		_, lastErr = runner.Output(ctx, "docker", boundaryReadinessArguments(containerID, responder...)...)
+		if lastErr == nil {
 			return nil
-		} else if errors.Is(err, errObserverAuthorityAmbiguous) {
+		}
+		if errors.Is(lastErr, errObserverAuthorityAmbiguous) {
 			// An ARM/CANCEL uncertainty poisons this registration. Retrying the
 			// same container/session cannot re-establish its ordering guarantee.
-			return errors.New("sandbox boundary helper is unavailable")
+			break
 		}
 		if attempt == 19 {
 			break
@@ -139,9 +142,15 @@ func awaitBoundaryHelper(ctx context.Context, runner CommandRunner, containerID 
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return errors.New("sandbox boundary helper is unavailable")
+			return boundaryReadinessFailure{cause: ctx.Err()}
 		case <-timer.C:
 		}
 	}
-	return errors.New("sandbox boundary helper is unavailable")
+	return boundaryReadinessFailure{cause: lastErr}
 }
+
+// Preserve the decisive cause for diagnostics without changing the public
+// error chain or rendering Docker output.
+type boundaryReadinessFailure struct{ cause error }
+
+func (e boundaryReadinessFailure) Error() string { return "sandbox boundary helper is unavailable" }

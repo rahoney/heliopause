@@ -8252,6 +8252,14 @@ bool VerifyUnacceptedRemoteDisconnect(const std::string& remote) {
   return sent;
 }
 
+bool VerifyPendingHandshakeDoesNotBlockControl(const std::string& remote, const std::string& control) {
+  const int pending = ConnectRemote(remote);
+  if (pending < 0) return false;
+  const bool registered = RegisterProfile(control, "feed0123456789ab", kProfilePyPI);
+  close(pending);
+  return registered;
+}
+
 
 }  // namespace
 
@@ -10475,6 +10483,7 @@ int main(int argc, char** argv) {
   const bool profile = HasPinnedPodInitProfile();
   const bool profile_limits = HasBoundedProfileRecordLimits();
 	const bool unaccepted_disconnect = running && VerifyUnacceptedRemoteDisconnect(remote);
+  const bool pending_handshake = running && VerifyPendingHandshakeDoesNotBlockControl(remote, control);
   fprintf(stderr, "STARTING record_boundaries\n");
   const bool record_boundaries = running &&
       VerifyProfileRecordBoundary(output, remote, control, "0101010101010101", kProfileGoResolver, 200000, false) &&
@@ -10683,7 +10692,7 @@ int main(int argc, char** argv) {
       cargo_rustc_mountinfo && cargo_rustc_cpu_quota && cargo_rustc_sysroot_directory && cargo_dns_configuration && cargo_resolver_file && cargo_utc && cargo_cloexec_entropy && socketpair_diagnostic && kernel_socketpair && accept_network && responder_oci && fd_mutation_diagnostic && open_result_negative_ok && open_result_positive_ok && no_basename_trust_ok &&
       unexpected_exec_diagnostic_ok && resolver_npm_version_node && resolver_npm_version_production_path &&
       resolver_lock_generation_production_path && process_group_lifecycle && direct_exec_admission &&
-		admission_terminal_protocol && kernel_terminal_outcomes && kernel_target_load && python_execution_boundary && node_execution_boundary && direct_exec_admission_bound && session_aware_control && exact_control_peer && control_peer_hup_live_admission && unaccepted_disconnect && pre_attribution_disconnect;
+		admission_terminal_protocol && kernel_terminal_outcomes && kernel_target_load && python_execution_boundary && node_execution_boundary && direct_exec_admission_bound && session_aware_control && exact_control_peer && control_peer_hup_live_admission && unaccepted_disconnect && pending_handshake && pre_attribution_disconnect;
   const std::pair<const char*, bool> latches[] = {
       {"Python fork own stat read boundary", python_fork_stat},
       {"Pipx native fixed root and six-mount boundary",pipx_native_root},
@@ -10811,6 +10820,7 @@ int main(int argc, char** argv) {
 		{"exact control peer binding", exact_control_peer},
 		{"control peer HUP clears live admission", control_peer_hup_live_admission},
 		{"unaccepted remote disconnect", unaccepted_disconnect},
+      {"pending handshake allows control traffic", pending_handshake},
 		{"accepted pre-attribution disconnect fail-stop", pre_attribution_disconnect},
   };
   for (const auto& latch : latches) {

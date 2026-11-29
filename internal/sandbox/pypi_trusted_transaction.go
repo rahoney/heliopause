@@ -240,6 +240,7 @@ type pythonTransactionExecutor struct {
 	activeUnit         string
 	activeInputDigest  string
 	commandReason      string
+	phaseSetupFailure  string
 	requestCtx         context.Context
 	environments       []pythonEnvironmentWorkspace
 	activeEnvironment  *pythonEnvironmentWorkspace
@@ -397,6 +398,7 @@ func (b *PythonDynamicBackend) executeObservationTransaction(ctx context.Context
 		artifact: artifact, started: now, requestCtx: runCtx,
 		ledger: ledger, traceLedger: traceLedger, runtimes: make(map[string]*pythonPhaseRuntime),
 	}
+	defer transaction.writePhaseSetupFailure()
 	// Cleanup is part of the security decision. A successful experiment is
 	// downgraded if any runtime, observer stream, cgroup or volume remains.
 	defer func() {
@@ -619,6 +621,10 @@ func pythonCleanupFailure(sessionID domain.SandboxSessionID, prior domain.Sandbo
 // Only a short fixed-format error reason can enter public operational errors.
 // Raw command output, argv, paths, environment and transport payloads cannot.
 func pythonCommandErrorReason(err error) string {
+	var readiness boundaryReadinessFailure
+	if errors.As(err, &readiness) {
+		err = readiness.cause
+	}
 	if err == nil {
 		return "OK"
 	}
@@ -627,6 +633,9 @@ func pythonCommandErrorReason(err error) string {
 	}
 	if errors.Is(err, context.Canceled) {
 		return "CANCELED"
+	}
+	if errors.Is(err, errObserverAuthorityAmbiguous) {
+		return "OBSERVER_AUTHORITY_AMBIGUOUS"
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -679,19 +688,40 @@ func (t *pythonTransactionExecutor) diagnostic(stage string, cause error) error 
 }
 
 func (t *pythonTransactionExecutor) startPhase(ctx context.Context, phase pythonObservationPhase, ordinal int) (started *pythonPhaseRuntime, resultErr error) {
-	if t != nil && t.watch != nil {
+	if t == nil || ctx == nil {
+		return nil, errors.New("python transaction volume is unavailable")
+	}
+	stage := "transition_begin"
+	var cause error
+	defer func() {
+		if resultErr == nil {
+			return
+		}
+		if cause == nil {
+			cause = resultErr
+		}
+		t.retainPhaseSetupFailure(phase, ordinal, stage, cause)
+	}()
+	if t.watch != nil {
 		if err := t.watch.beginTransition(ctx); err != nil {
 			return nil, err
 		}
 		defer func() {
 			if err := t.watch.endTransition(context.Background()); err != nil {
+				if resultErr == nil {
+					stage = "transition_end"
+				} else if cause == nil {
+					cause = resultErr
+				}
 				resultErr = errors.Join(resultErr, err)
 			}
 		}()
 	}
-	if t == nil || ctx == nil || t.volume.verify(ctx, t.backend.runner) != nil {
+	stage = "volume_verify"
+	if cause = t.volume.verify(ctx, t.backend.runner); cause != nil {
 		return nil, errors.New("python transaction volume is unavailable")
 	}
+	stage = "runtime_arguments"
 	var args []string
 	var err error
 	if t.pipxVolume != nil {
@@ -721,15 +751,21 @@ func (t *pythonTransactionExecutor) startPhase(ctx context.Context, phase python
 		}
 		supplies = []*responderSupply{t.responder}
 	}
+	stage = "runtime_create"
 	created, err := t.backend.runner.Output(ctx, "docker", args...)
 	id := strings.TrimSpace(string(created))
 	if err != nil || !exactObservationContainerID(id) {
+		cause = err
+		if err == nil {
+			stage = "runtime_identity"
+		}
 		return nil, errors.New("python observation runtime creation failed")
 	}
 	runtime := &pythonPhaseRuntime{id: id, phase: phase}
 	t.mu.Lock()
 	t.runtimes[id] = runtime
 	t.mu.Unlock()
+	stage = "runtime_mounts"
 	if err := t.verifyCreatedRuntimeMounts(ctx, id, phase, activeResponder); err != nil {
 		return nil, err
 	}
@@ -750,6 +786,7 @@ func (t *pythonTransactionExecutor) startPhase(ctx context.Context, phase python
 			}
 		}
 	}
+	stage = "observer_registration"
 	var trace TraceReader
 	if t.execution && phase == phaseObservation {
 		observer, ok := t.backend.observer.(pythonExecutionObserver)
@@ -774,6 +811,7 @@ func (t *pythonTransactionExecutor) startPhase(ctx context.Context, phase python
 		return nil, err
 	}
 	runtime.trace = trace
+	stage = "runtime_start"
 	var startErr error
 	if activeResponder {
 		runtime.responder, startErr = startResponderInit(ctx, t.backend.runner, id)
@@ -782,24 +820,77 @@ func (t *pythonTransactionExecutor) startPhase(ctx context.Context, phase python
 	}
 	if startErr != nil &&
 		verifyObservationRuntimeAlive(ctx, t.backend.runner, id) != nil {
+		cause = startErr
 		return nil, errors.Join(errors.New("python observation runtime startup is incomplete"), startErr)
 	}
+	stage = "cgroup_register"
 	lease, err := t.resources.Register(ctx, t.transaction, id, string(phase))
 	if err != nil || lease.CgroupParent != t.lease.CgroupParent || lease.CPU != t.lease.CPU {
+		cause = err
+		if startErr != nil {
+			stage, cause = "runtime_start", startErr
+		} else if err == nil {
+			stage = "cgroup_identity"
+		}
 		return nil, errors.New("python observation runtime cgroup admission failed")
 	}
 	runtime.registered = true
-	if startErr != nil || awaitBoundaryHelper(ctx, t.backend.runner, id, activeResponder) != nil ||
-		t.observer.AwaitMountAnchors(ctx, id) != nil ||
-		verifyObservationRuntimeAlive(ctx, t.backend.runner, id) != nil {
+	stage, cause = pythonPhaseReadinessFailure(ctx, t.backend.runner, t.observer, id, activeResponder, startErr)
+	if cause != nil {
 		return nil, errors.New("python observation runtime startup is incomplete")
 	}
 	if t.activeEnvironment != nil {
+		stage = "resolver_verify"
 		if err := verifyEnvironmentResolver(ctx, t.backend.runner, id); err != nil {
 			return nil, err
 		}
 	}
 	return runtime, nil
+}
+
+func pythonPhaseReadinessFailure(ctx context.Context, runner CommandRunner, observer observationPhaseObserver, id string, responder bool, startErr error) (string, error) {
+	if startErr != nil {
+		return "runtime_start", startErr
+	}
+	if err := awaitBoundaryHelper(ctx, runner, id, responder); err != nil {
+		return "boundary_ready", err
+	}
+	if err := observer.AwaitMountAnchors(ctx, id); err != nil {
+		return "mount_anchors", err
+	}
+	if err := verifyObservationRuntimeAlive(ctx, runner, id); err != nil {
+		return "runtime_liveness", err
+	}
+	return "", nil
+}
+
+func (t *pythonTransactionExecutor) retainPhaseSetupFailure(phase pythonObservationPhase, ordinal int, stage string, cause error) {
+	if t.execution || t.phaseSetupFailure != "" {
+		return
+	}
+	line := fmt.Sprintf("python_phase_setup_failure phase=%s ordinal=%d stage=%s reason=%s", phase, ordinal, stage, pythonCommandErrorReason(cause))
+	var fault observerFault
+	if errors.As(cause, &fault) {
+		if fault.site != "" {
+			line += " fault_site=" + fault.site
+		}
+		if fault.stream != "" {
+			line += " fault_stream=" + fault.stream
+		}
+	}
+	t.phaseSetupFailure = line
+}
+
+func (t *pythonTransactionExecutor) writePhaseSetupFailure() {
+	observer, ok := t.observer.(*SharedObserver)
+	if !ok || observer == nil || t.phaseSetupFailure == "" {
+		return
+	}
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	if observer.diagnostic != nil {
+		_, _ = fmt.Fprintln(observer.diagnostic, t.phaseSetupFailure)
+	}
 }
 
 func (t *pythonTransactionExecutor) terminatePhase(id string) (resultErr error) {

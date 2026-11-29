@@ -16,6 +16,7 @@ import (
 type TraceDiagnostic struct {
 	Reason                string
 	FaultSite             string
+	FaultStream           string
 	FaultImageLocator     uint64
 	FaultFirstOutsideOpen FaultOpenDiagnostic
 	FaultOpen             FaultOpenDiagnostic
@@ -262,6 +263,10 @@ func collectTraceDiagnostic(ctx context.Context, reader TraceReader) ([]domain.S
 				if errors.As(err, &site) {
 					diagnostic.FaultSite = site.TraceFaultSite()
 				}
+				var origin observerFault
+				if errors.As(err, &origin) {
+					diagnostic.FaultStream = origin.stream
+				}
 				var locator interface{ TraceFaultImageLocator() uint64 }
 				if errors.As(err, &locator) {
 					diagnostic.FaultImageLocator = locator.TraceFaultImageLocator()
@@ -360,6 +365,9 @@ func (d TraceDiagnostic) String() string {
 	site := ""
 	if d.FaultSite != "" {
 		site = " fault_site=" + d.FaultSite
+	}
+	if d.FaultStream != "" {
+		site += " fault_stream=" + d.FaultStream
 	}
 	if d.FaultImageLocator != 0 {
 		site += fmt.Sprintf(" image_locator_fnv1a64=%016x", d.FaultImageLocator)

@@ -809,6 +809,37 @@ func TestSharedObserverFlushesAttributionOnStreamFault(t *testing.T) {
 	}
 }
 
+func TestSharedObserverRetainsDroppedStreamAcrossReaders(t *testing.T) {
+	endpoint := observerEndpoint(t)
+	observer, err := NewSharedObserver(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	source := strings.Repeat("a", 64)
+	sibling := strings.Repeat("b", 64)
+	sourceReader, err := observer.Start(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingReader, err := observer.Start(ctx, sibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTeardownRecord(t, endpoint, helperRecord{ContainerID: source, Kind: "stream-fault", Reason: "STREAM_FAULT", FaultSite: "DROPPED_COUNT"})
+
+	for _, reader := range []TraceReader{siblingReader, sourceReader} {
+		_, limitation, diagnostic := collectTraceDiagnostic(ctx, reader)
+		if limitation != "M3_DYNAMIC_OBSERVER_FAILED" || diagnostic.SessionComplete || diagnostic.FaultSite != "DROPPED_COUNT" ||
+			!strings.Contains(diagnostic.String(), "fault_stream="+source) {
+			t.Errorf("shared fault lost its source: %s %s", limitation, diagnostic.String())
+		}
+	}
+}
+
 func FuzzDecodeHelperRecord(f *testing.F) {
 	f.Add([]byte(`{"container_id":"0123456789abcdef","kind":"network-attempt","event_source":"SOCKET","family":"INET","process_relation":"UNKNOWN","process_class":"OTHER"}`))
 	f.Add([]byte(`{"container_id":"invalid","kind":"network-attempt"}`))

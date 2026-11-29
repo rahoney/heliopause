@@ -349,6 +349,7 @@ type helperRecord struct {
 
 type observerFault struct {
 	reason, site     string
+	stream           string
 	imageLocator     uint64
 	firstOutsideOpen FaultOpenDiagnostic
 	open             FaultOpenDiagnostic
@@ -787,6 +788,9 @@ func (o *SharedObserver) receive() {
 			}
 			if o.fault == nil {
 				fault := observerFault{reason: reason, site: record.FaultSite, imageLocator: record.FaultImageLocator}
+				if record.FaultSite == "DROPPED_COUNT" {
+					fault.stream = record.ContainerID
+				}
 				if record.FaultOpen != nil {
 					fault.open = *record.FaultOpen
 				}
