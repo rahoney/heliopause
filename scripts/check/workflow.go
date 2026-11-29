@@ -395,6 +395,21 @@ func validateReleaseWorkflow(contents, selectedGo string) []string {
 	findings = append(findings, validatePNPMReleaseSupply(contents)...)
 	findings = append(findings, validateBunReleaseSupply(contents)...)
 	findings = append(findings, validatePipxReleaseSupply(contents)...)
+	findings = append(findings, validateOrderedNativeReleaseSupply(contents, "source scanner", []string{
+		`scanner="$RUNNER_TEMP/helox-source-scanner"`,
+		`bash tools/source-scanner/build-in-container.sh "$scanner"`,
+		`install -m 0444 \`,
+		`"$scanner/source-scanner-v3-linux-amd64.tar" \`,
+		`"$scanner/source-scanner-NOTICE.txt" \`,
+		`"$scanner/source-scanner-relink-linux-amd64.tar.gz" "$dist/"`,
+		`go run ./scripts/release-packages \`,
+		`--with-source-scanner --license LICENSE`,
+		`go run ./scripts/release-manifest \`,
+		`--with-source-scanner \`,
+		`--asset "$dist/source-scanner-v3-linux-amd64.tar" \`,
+		`--asset "$dist/source-scanner-NOTICE.txt" \`,
+		`--asset "$dist/source-scanner-relink-linux-amd64.tar.gz" \`,
+	})...)
 	findings = append(findings, validateOrderedNativeReleaseSupply(contents, "UV runtime image", []string{
 		`go run ./scripts/runtime-image-manifest \`,
 		`uv_image="$(jq -er '.uv_image.reference' scripts/runtimes.lock.json)"`,

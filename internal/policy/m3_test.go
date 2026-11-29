@@ -125,6 +125,7 @@ func TestM3UsesStrongestFindingRegardlessOfReportOrder(t *testing.T) {
 		{"M3_NETWORK_ATTEMPT", "M3_HONEYTOKEN_ACCESS"},
 		{"M3_UNEXPECTED_PROCESS", "M3_FILESYSTEM_VIOLATION"},
 		{"M3_NETWORK_ATTEMPT", "UNKNOWN_SECURITY_FINDING"},
+		{"S04_NPM_SUSPICIOUS_SOURCE", "M3_HONEYTOKEN_ACCESS"},
 	} {
 		for _, reverse := range []bool{false, true} {
 			ordered := codes

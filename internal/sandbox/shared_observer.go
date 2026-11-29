@@ -59,11 +59,15 @@ type observerMountExpectation struct {
 	NoDev      bool   `json:"nodev"`
 }
 
+const sourceContentObserverProfile = "s04-source-content"
+
 func observerExpectedTopology(profile string) ([]observerMountExpectation, bool) {
 	root := observerMountExpectation{"/", "oci-root", "/", "", true, false, false, false}
 	tmp := observerMountExpectation{"/tmp", "workspace", "/", "tmpfs", false, true, true, false}
 	runtime := observerMountExpectation{"/haa-runtime", "helper", "/", "tmpfs", false, false, true, false}
 	switch profile {
+	case sourceContentObserverProfile:
+		return []observerMountExpectation{root}, true
 	case pythonExecutionProfile:
 		return pythonClosureExpectedTopology("pypi-wheel", pythonClosureObservation)
 	case nodeExecutionProfile:
@@ -751,10 +755,21 @@ func (o *SharedObserver) receive() {
 			o.fail(observerFault{reason: "ATTRIBUTION_FAILURE"})
 			return
 		}
-		if record.Kind == "trusted-bun-install-network" && reader.profile != bunProjectResolverProfile {
+		if (record.Kind == "trusted-bun-install-network" && reader.profile != bunProjectResolverProfile) ||
+			(record.Kind == "trusted-control-network" && reader.profile == sourceContentObserverProfile) {
 			o.mu.Unlock()
 			o.fail(observerFault{reason: "ATTRIBUTION_FAILURE"})
 			return
+		}
+		if reader.profile == sourceContentObserverProfile &&
+			(record.Kind == "process-exec-expected" || record.Kind == "stream-end") {
+			select {
+			case <-reader.mountReady:
+			default:
+				o.mu.Unlock()
+				o.fail(observerFault{reason: "TOPOLOGY_INVALID"})
+				return
+			}
 		}
 		if reader.transactionBudget != nil {
 			if budgetErr := reader.transactionBudget.charge(record, uint64(size)); budgetErr != nil {

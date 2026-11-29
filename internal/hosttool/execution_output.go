@@ -3,6 +3,7 @@ package hosttool
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"time"
 )
@@ -38,6 +39,10 @@ func (CapturedOutput) MarshalJSON() ([]byte, error) {
 // tool. Overflow cancels this Host process; it does not prove a Docker guest or
 // descendant stopped. The original process error and cancellation cause survive.
 func (e *Executor) RunCaptured(ctx context.Context, name string, arguments ...string) (CapturedOutput, error) {
+	return e.runCaptured(ctx, nil, name, arguments...)
+}
+
+func (e *Executor) runCaptured(ctx context.Context, input io.ReadCloser, name string, arguments ...string) (CapturedOutput, error) {
 	if ctx == nil {
 		return CapturedOutput{}, errors.New("trusted command context is required")
 	}
@@ -52,6 +57,13 @@ func (e *Executor) RunCaptured(ctx context.Context, name string, arguments ...st
 	}
 	stdout := executionStream{cancel: cancel}
 	stderr := executionStream{cancel: cancel}
+	if input != nil {
+		// WaitDelay can close the child's pipe, but a copy blocked while
+		// reading the source must also be released on cancellation.
+		stopInput := context.AfterFunc(runCtx, func() { _ = input.Close() })
+		defer stopInput()
+	}
+	command.Stdin = input
 	command.Stdout, command.Stderr = &stdout, &stderr
 	command.WaitDelay = executionPipeWaitDelay
 	err = command.Run()

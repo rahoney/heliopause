@@ -291,6 +291,7 @@ gvisor::sentry::MountTopologySnapshot BuildCanonicalTopologySnapshot(const char*
     mount->set_nodev(false);
   };
   add_mount(1, "/", "", true, false);
+  if (strcmp(profile, kProfileSourceContent) == 0) return snapshot;
   add_mount(2, "/tmp", "tmpfs", false, true);
   add_mount(3, "/haa-runtime", "tmpfs", false, false);
   uint64_t next_id = 4;
@@ -7980,6 +7981,7 @@ bool VerifySessionAwareControl(const std::string& control) {
 }
 
 std::string TestTopologyForProfile(const char* profile) {
+  if (strcmp(profile, kProfileSourceContent) == 0) return "/|oci-root|/||1|0|0|0";
   std::string topology = "/|oci-root|/||1|0|0|0;/tmp|workspace|/|tmpfs|0|1|1|0;/haa-runtime|helper|/|tmpfs|0|0|1|0";
   if (strcmp(profile, kProfilePyPI) == 0 || strcmp(profile, kProfilePyTorchCPU) == 0 || strcmp(profile, kProfilePyTorchCU126) == 0) {
     topology += ";/haa-site|workspace|/|tmpfs|0|0|1|0";
@@ -7999,6 +8001,102 @@ bool ProfileOnFD(int fd, const char* container_id, const char* profile,
       "\",\"container_id\":\"" + container_id + "\",\"profile\":\"" + profile +
       "\",\"expected_topology\":\"" + topology + "\",\"session_generation\":\"" + generation + "\"}";
   return ControlExchange(fd, request, expected);
+}
+
+bool VerifySourceContentProfile(int output, const std::string& remote, const std::string& control) {
+  enum class Scenario { kClean, kExtraArgument, kWritableRoot, kShadow, kExtraExec, kNoSnapshot };
+  for (const auto& entry : {
+      std::make_pair("0100000000000001", Scenario::kClean),
+      std::make_pair("0100000000000002", Scenario::kExtraArgument),
+      std::make_pair("0100000000000003", Scenario::kWritableRoot),
+      std::make_pair("0100000000000004", Scenario::kShadow),
+      std::make_pair("0100000000000005", Scenario::kExtraExec),
+      std::make_pair("0100000000000006", Scenario::kNoSnapshot),
+  }) {
+    const char* id = entry.first;
+    const Scenario scenario = entry.second;
+    const std::string generation = FreshTestSessionGeneration();
+    const int peer = ConnectControl(control);
+    if (peer < 0) return false;
+    bool ok = ProfileOnFD(peer, id, kProfileSourceContent, generation) &&
+        ControlAdmissionOnFD(peer, id, kLaunchMode, generation,
+                             TestAdmissionNonce(1, 1), "arm", "rejected");
+    const int client = ok ? ConnectRemote(remote) : -1;
+    if (client < 0) { close(peer); return false; }
+    auto topology = BuildCanonicalTopologySnapshot(id, kProfileSourceContent);
+    gvisor::container::Start start;
+    *start.mutable_context_data() = topology.context_data();
+    start.add_args(kSourceScannerPath);
+    if (scenario == Scenario::kExtraArgument) start.add_args("fixture-argument");
+    if (scenario == Scenario::kWritableRoot) topology.mutable_mounts(0)->set_read_only(false);
+    if (scenario == Scenario::kShadow) {
+      auto* shadow = topology.add_mounts();
+      shadow->set_mount_id(2);
+      shadow->set_parent_mount_id(1);
+      shadow->set_mountpoint(kSourceScannerPath);
+      shadow->set_filesystem_type("tmpfs");
+      shadow->set_read_only(true);
+    }
+    ok = Handshake(client) &&
+        SendEvent(client, gvisor::common::MESSAGE_CONTAINER_START, start, 0, false) &&
+        ExpectRecordExact(output, id, "container-start");
+    if (ok && scenario != Scenario::kNoSnapshot)
+      ok = SendEvent(client, gvisor::common::MESSAGE_SENTRY_MOUNT_TOPOLOGY_SNAPSHOT, topology);
+    if (ok && scenario != Scenario::kWritableRoot && scenario != Scenario::kNoSnapshot)
+      ok = ExpectRecordExact(output, id, "mount-anchors-ready");
+    if (ok && (scenario == Scenario::kClean || scenario == Scenario::kExtraExec))
+      ok = ExpectRecordExact(output, id, "process-exec-expected");
+    if (ok && scenario == Scenario::kExtraExec) {
+      gvisor::sentry::ExecveInfo exec;
+      *exec.mutable_context_data() = start.context_data();
+      exec.set_binary_path(kSourceScannerPath);
+      exec.set_execfn(kSourceScannerPath);
+      exec.add_argv(kSourceScannerPath);
+      ok = SendEvent(client, gvisor::common::MESSAGE_SENTRY_EXEC, exec);
+    }
+    close(client);
+    if (ok) {
+      switch (scenario) {
+        case Scenario::kClean:
+          ok = ExpectRecordExact(output, id, "stream-end"); break;
+        case Scenario::kNoSnapshot:
+          ok = ExpectRecordExact(output, id, "stream-fault", "TOPOLOGY_NOT_READY"); break;
+        case Scenario::kWritableRoot:
+          ok = ExpectRecordExact(output, id, "stream-fault", "TOPOLOGY_MISMATCH"); break;
+        default:
+          ok = ExpectRecordExact(output, id, "stream-fault", "PROCESS_PROVENANCE_UNKNOWN"); break;
+      }
+    }
+    close(peer);
+    if (!ok) return false;
+  }
+  return true;
+}
+
+bool VerifySourceContentStartupRead() {
+  ProcessState state;
+  gvisor::syscall::Open open;
+  auto* context = open.mutable_context_data();
+  context->set_thread_group_id(1);
+  context->set_thread_group_start_time_ns(1);
+  state.bootstrap_group_set = true;
+  state.bootstrap_group_id = 1;
+  state.bootstrap_group_start_time_ns = 1;
+  if (!RegisterGroup(&state, *context, ProcessState::Role::kArtifact,
+                     ProcessState::Provenance::kOCIRoot, false, true)) return false;
+  const MountAnchor proc{2, "/proc", "system"};
+  const MountAnchor overlay{3, "/proc/1/maps", "system"};
+  open.set_pathname("/proc/1/maps");
+  open.set_flags(kOpenLargefile | O_CLOEXEC);
+  if (ClassifyFilesystemOpen(open, state, kProfileSourceContent, &proc) != FilesystemClass::kUnknown) return false;
+  state.source_scanner_observed = true;
+  if (ClassifyFilesystemOpen(open, state, kProfileSourceContent, &proc) != FilesystemClass::kHelperOnly ||
+      ClassifyFilesystemOpen(open, state, kProfileSourceContent, &overlay) != FilesystemClass::kUnknown) return false;
+  open.set_flags(kOpenLargefile | O_CLOEXEC | O_WRONLY);
+  if (ClassifyFilesystemOpen(open, state, kProfileSourceContent, &proc) != FilesystemClass::kUnknown) return false;
+  open.set_flags(kOpenLargefile | O_CLOEXEC);
+  open.set_pathname("/proc/2/maps");
+  return ClassifyFilesystemOpen(open, state, kProfileSourceContent, &proc) == FilesystemClass::kUnknown;
 }
 
 bool VerifyExactControlPeerBinding(int output, const std::string& remote, const std::string& control) {
@@ -10419,6 +10517,11 @@ int main(int argc, char** argv) {
   const bool dropped = running && RunFaultCase(output, remote, control, false);
   fprintf(stderr, "STARTING topology_fail_closed\n");
   const bool topology_ok = running && VerifyTopologyFailClosed(output, remote, control);
+  if (!running || !VerifySourceContentProfile(output, remote, control) || !VerifySourceContentStartupRead()) {
+    fprintf(stderr, "S04 source content observation boundary FAIL\n");
+    return 1;
+  }
+  fprintf(stderr, "S04 source content observation boundary PASS\n");
   const bool nested_mounts = VerifyRegisteredNestedMountBoundary();
   fprintf(stderr, "STARTING filesystem\n");
   const bool filesystem = VerifyFilesystemClassification();

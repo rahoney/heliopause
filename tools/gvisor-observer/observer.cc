@@ -106,6 +106,9 @@ constexpr char kProfilePythonExecution[] = "python-execution";
 constexpr char kPythonExecutionPath[] = "/usr/local/bin/python3.14";
 constexpr char kPythonExecutionProgram[] = "import importlib\nimport sys\nexpected = ['/usr/local/lib/python314.zip', '/usr/local/lib/python3.14', '/usr/local/lib/python3.14/lib-dynload']\nif not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode) or 'site' in sys.modules or sys.path != expected:\n    raise RuntimeError('console interpreter startup differs from pinned isolated runtime')\nmodule, attr, command = sys.argv[1:4]\nsys.path.append('/haa-site')\nsys.argv = [command, *sys.argv[4:]]\ntarget = importlib.import_module(module)\nfor part in attr.split('.'):\n    target = getattr(target, part)\nraise SystemExit(target())\n";
 constexpr char kProfileNodeExecution[] = "node-execution";
+constexpr char kProfileSourceContent[] = "s04-source-content";
+constexpr char kSourceScannerPath[] = "/haa-source-scanner";
+constexpr char kSourceScannerTopology[] = "/|oci-root|/||1|0|0|0";
 constexpr char kProfileBunExecution[] = "bun-execution";
 constexpr char kProfilePyPI[] = "pypi-wheel";
 constexpr char kProfileUVResolver[] = "uv-pip-resolver";
@@ -546,6 +549,8 @@ struct ProcessState {
   };
   bool bootstrap_active = true;
   bool responder_init = false;
+  bool source_scanner_start_shape = false;
+  bool source_scanner_observed = false;
   bool bootstrap_group_set = false;
   int32_t bootstrap_group_id = 0;
   int64_t bootstrap_group_start_time_ns = 0;
@@ -4480,6 +4485,19 @@ FilesystemClass ClassifyFilesystemOpen(const gvisor::syscall::Open& message,
     return exact_pre_sentry_loader ? FilesystemClass::kHelperOnly : FilesystemClass::kUnknown;
   }
   const auto* tracked = FindFilesystemGroup(message.context_data(), state);
+  if (profile != nullptr && strcmp(profile, kProfileSourceContent) == 0) {
+    const auto& context = message.context_data();
+    // The fixed static Rust worker reads its own maps during startup. The
+    // open result already supplies a kernel-resolved path and mount identity.
+    const bool startup_read = state.source_scanner_observed &&
+        tracked->role == ProcessState::Role::kArtifact &&
+        tracked->provenance == ProcessState::Provenance::kOCIRoot &&
+        IsBootstrapRoot(context, state) &&
+        anchor != nullptr && anchor->mount_class == "system" && anchor->mountpoint == "/proc" &&
+        path == "/proc/" + std::to_string(context.thread_group_id()) + "/maps" &&
+        message.flags() == (kOpenLargefile | static_cast<uint64_t>(O_CLOEXEC));
+    return startup_read ? FilesystemClass::kHelperOnly : FilesystemClass::kUnknown;
+  }
   // Interpreter discovery is never installed-code admission. This precedes
   // the general workspace rule, also after clone/reexec; startup/package files,
   // other environments and writes remain actionable ARTIFACT accesses.
@@ -4813,7 +4831,9 @@ bool ParseControlRecord(const char* payload, size_t size, ControlPeer* peer,
         (profile != kProfilePythonExecution && profile != kProfileNodeExecution && profile != kProfileBunExecution && profile != kProfileBunProjectResolver && profile != kProfileBunResolver && profile != kProfilePNPMResolver && profile != kProfileUVResolver && profile != kProfileNPM && profile != kProfilePyPI && profile != kProfilePyTorchCPU &&
          profile != kProfilePyTorchCU126 && profile != kProfilePyTorchCU130 &&
          profile != kProfilePyTorchCU132 && profile != kProfileGitHub && profile != kProfilePipxRuntime && profile != kProfilePipxNativeResolver && profile != kProfileTerraformProvider && profile != kProfileGoResolver &&
-         profile != kProfileGoBuild && profile != kProfileCargoResolver && profile != kProfileCargoBuild) ||
+         profile != kProfileGoBuild && profile != kProfileCargoResolver && profile != kProfileCargoBuild &&
+         profile != kProfileSourceContent) ||
+        (profile == kProfileSourceContent && topology != kSourceScannerTopology) ||
         peer->request_seen || peer->registered || peer->terminal || profiles->find(id) != profiles->end()) {
       return SendProfileAck(peer->fd, id, profile, topology, generation, "rejected");
     }
@@ -4867,6 +4887,7 @@ bool ParseControlRecord(const char* payload, size_t size, ControlPeer* peer,
   if (peer->registered && !peer->terminal && peer->container_id == id &&
       peer->session_generation == generation && profile != profiles->end() &&
       profile->second.session_generation == generation && profile->second.control_fd == peer->fd &&
+      profile->second.profile != kProfileSourceContent &&
       (!(IsPipxRuntimeProfile(profile->second.profile.c_str()) || IsPipxNativeProfile(profile->second.profile.c_str())) || mode == kPythonHandoffMode || mode == kLaunchMode) &&
       (mode != kNodeHandoffMode || profile->second.profile == kProfileNodeExecution) &&
       (mode != kBunHandoffMode || profile->second.profile == kProfileBunExecution) &&
@@ -4930,6 +4951,7 @@ bool ParseContainerStart(const char* payload, size_t payload_size, int output,
           ? ProcessState::OCIBootstrapStage::kAwaitingDemotion
           : ProcessState::OCIBootstrapStage::kAwaitingBootstrapShell;
   state->responder_init = message.args_size()==3 && message.args(2)==ResponderBootstrapCommand();
+  state->source_scanner_start_shape = message.args_size() == 1 && message.args(0) == kSourceScannerPath;
   state->bootstrap_group_set = true;
   state->bootstrap_group_id = message.context_data().thread_group_id();
   state->bootstrap_group_start_time_ns = message.context_data().thread_group_start_time_ns();
@@ -4960,6 +4982,10 @@ bool ParseSentryClone(const char* payload, size_t payload_size,
   if ((message.flags() & kCloneThread) != 0) {
     if (child_group != creator_group) *reason = "CLONE_PROVENANCE_INVALID";
     return child_group == creator_group;
+  }
+  if (state->source_scanner_observed) {
+    *reason = "CLONE_PROVENANCE_INVALID";
+    return false;
   }
   if (state->groups.find(child_group) != state->groups.end() ||
       state->groups.size() >= kMaxTrackedProcessGroups) {
@@ -5336,6 +5362,11 @@ bool ParseSentryProcessAndClassify(const char* payload, size_t payload_size, int
   if (!message.ParseFromArray(payload, payload_size)) return false;
   if (!ValidateContextContainer(message.context_data(), container_id, reason) || !ValidProcessIdentity(message.context_data())) {
     if (*reason == nullptr) *reason = "EXEC_CORRELATION_INVALID";
+    return false;
+  }
+  // This profile has exactly one OCI start and never admits subsequent execs.
+  if (strcmp(profile, kProfileSourceContent) == 0) {
+    *reason = "PROCESS_PROVENANCE_UNKNOWN";
     return false;
   }
   const int32_t group_id = message.context_data().thread_group_id();
@@ -6940,6 +6971,26 @@ bool Handle(const Header& header, const char* payload, size_t payload_size, int 
         set_fault_site(FaultSite::kTopologySnapshot);
         return false;
       }
+      // The pinned runsc emits ContainerStart followed by its initial mount
+      // snapshot before it runs the OCI process. Attribute the initial process
+      // only once that snapshot has proved the source of the executable.
+      if (profile != nullptr && strcmp(profile, kProfileSourceContent) == 0) {
+        auto root = process_state->groups.find(process_state->bootstrap_group_id);
+        if (!process_state->source_scanner_start_shape ||
+            process_state->groups.size() != 1 ||
+            root == process_state->groups.end() ||
+            root->second.provenance != ProcessState::Provenance::kOCIRoot ||
+            !IsPinnedReadOnlyRootPath(topology, kSourceScannerPath)) {
+          *reason = "PROCESS_PROVENANCE_UNKNOWN";
+          set_fault_site(FaultSite::kSentryExec);
+          return false;
+        }
+        process_state->source_scanner_observed = true;
+        process_state->bootstrap_active = false;
+        root->second.role = ProcessState::Role::kArtifact;
+        root->second.oci_bootstrap_stage = ProcessState::OCIBootstrapStage::kComplete;
+        return Send(output, *container_id, "process-exec-expected");
+      }
       return true;
     case gvisor::common::MESSAGE_SENTRY_MOUNT_TOPOLOGY_MUTATION:
       if (!ParseTopologyMutation(payload, payload_size, container_id, *topology, reason)) {
@@ -7142,6 +7193,12 @@ int main(int argc, char** argv) {
         stream.fault_reason = "PROCESS_PROVENANCE_UNKNOWN";
         stream.process_state.terminal_fault_site = FaultSite::kSentryExec;
       }
+    }
+    if (!stream.fault && stream.profile == kProfileSourceContent &&
+        !stream.process_state.source_scanner_observed) {
+      stream.fault = true;
+      stream.fault_reason = "PROCESS_PROVENANCE_UNKNOWN";
+      stream.process_state.terminal_fault_site = FaultSite::kSentryExec;
     }
     if (!stream.fault && stream.normalized_counts.workspace_access != 0) {
       const char* profile = stream.profile.empty() ? nullptr : stream.profile.c_str();

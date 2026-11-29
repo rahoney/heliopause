@@ -327,7 +327,7 @@ func readBootstrapSet(ctx context.Context) (nativeBootstrapSet, error) {
 	for _, file := range release.files {
 		expected[file.Name] = true
 		mode := os.FileMode(0500)
-		if file.Role == "release-metadata" || file.IsRuntimeData() {
+		if file.IsPassivePayload() {
 			mode = 0600
 		}
 		if err := hashProtected(ctx, filepath.Join(bootstrapDirectory, file.Name), file.SHA256, file.Size, mode); err != nil {
@@ -505,7 +505,7 @@ func discardBootstrapSource(ctx context.Context, installed InstalledRelease) err
 			return ErrCleanup
 		}
 		mode := os.FileMode(0500)
-		if value.Role == "release-metadata" || value.IsRuntimeData() {
+		if value.IsPassivePayload() {
 			mode = 0600
 		}
 		path := filepath.Join(bootstrapDirectory, entry.Name())

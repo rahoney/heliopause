@@ -1,10 +1,8 @@
 package npm
 
 import (
-	"bytes"
 	"errors"
 	"path"
-	"slices"
 
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
@@ -51,6 +49,7 @@ func (e ExecutionEntry) Valid() bool {
 }
 
 func (e ExecutionEntry) Artifact() domain.AcquiredArtifact { return e.inventory.Artifact() }
+func (e ExecutionEntry) Inventory() ArchiveInventory       { return e.inventory }
 func (e ExecutionEntry) Command() string                   { return e.command }
 func (e ExecutionEntry) Target() ArchiveEntry              { return e.target }
 
@@ -58,6 +57,5 @@ func (e ExecutionEntry) Target() ArchiveEntry              { return e.target }
 // handle, manifest and every member's digest, size and mode. A copied package
 // name or target digest alone cannot substitute for that binding.
 func (e ExecutionEntry) Matches(inventory ArchiveInventory) bool {
-	return e.Valid() && inventory.Matches(e.inventory.Artifact()) &&
-		bytes.Equal(inventory.manifest, e.inventory.manifest) && slices.Equal(inventory.entries, e.inventory.entries)
+	return e.Valid() && inventory.Equal(e.inventory)
 }

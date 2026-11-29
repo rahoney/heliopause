@@ -1,6 +1,6 @@
 # Heliopause Artifact Airlock Project Decisions
 
-복구 기준은 `9a9183e`다. R8과 D5를 완료했고, S04의 직접 선행조건인 검사 계획과 자원 수명 연결을 로컬에서 보완·검증했다. 다음은 S04 내용 검사의 적용 범위와 도구·규칙 검토다. 동적 검사 보강 계획은 별도로 다시 논의한다. [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태)
+복구 기준은 `9a9183e`다. R8과 D5를 완료했다. S04 npm 후보의 D1 교정과 Release Build의 재현 빌드·공급 연결을 로컬에서 검증했다. 다음은 서명된 후보의 초기 준비와 설치 CLI의 실제 D3 npm 설치·업데이트 검증이다. 동적 검사 보강 계획은 별도로 다시 논의한다. [Queue R5](./docs/planning/02-current-work-queue.md#r5--358adf9-복구-재개-현재-상태)
 
 
 이 문서는 확정된 설계 결정과 canonical 문서 링크를 기록하는 결정 색인이다. 상세 설계와 사용자 원문은 [Documentation Guide](./docs/README.md)를 통해 canonical leaf 문서에서 확인한다. 현재 milestone/work item 진행 상태는 [Current Work Queue](./docs/planning/02-current-work-queue.md)가 유일한 canonical owner다.

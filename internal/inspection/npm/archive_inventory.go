@@ -21,27 +21,98 @@ import (
 )
 
 // InspectArchive reuses static inspection and additionally measures every file
-// and the complete compressed source. A finding or error yields no inventory.
-// The original Inspect API and its result semantics remain unchanged.
+// and the complete compressed source. A structural finding or error yields no
+// inventory. A configured content check can also report findings on that inventory.
 func (i *Inspector) InspectArchive(ctx context.Context, artifact domain.AcquiredArtifact) (artifactnpm.ArchiveInventory, domain.InspectionReport, error) {
+	inventory, report, err := i.measureArchive(ctx, artifact)
+	if err != nil || i.source == nil {
+		return inventory, report, err
+	}
+	report, err = i.includeSourceContent(ctx, artifact, inventory, report)
+	if err != nil {
+		return artifactnpm.ArchiveInventory{}, report, err
+	}
+	return inventory, report, nil
+}
+
+func (i *Inspector) measureArchive(ctx context.Context, artifact domain.AcquiredArtifact) (artifactnpm.ArchiveInventory, domain.InspectionReport, error) {
 	capture := &archiveCapture{}
 	report, err := i.inspect(ctx, artifact, capture)
-	if err != nil || len(report.Findings()) != 0 {
+	if err != nil {
 		return artifactnpm.ArchiveInventory{}, report, err
+	}
+	if len(report.Findings()) != 0 {
+		capture.inventory = artifactnpm.ArchiveInventory{}
 	}
 	return capture.inventory, report, nil
 }
 
+// ReadArchiveMembers returns selected regular member bytes after one complete
+// verification of the original archive and inventory. The caller supplies its
+// aggregate retention budget within the existing archive bound.
+func (i *Inspector) ReadArchiveMembers(ctx context.Context, inventory artifactnpm.ArchiveInventory, paths []string, maxBytes int64) (map[string][]byte, error) {
+	if ctx == nil || !inventory.Valid() || len(paths) == 0 || len(paths) > entryLimit || maxBytes < 0 || maxBytes > decodedLimit {
+		return nil, errors.New("npm member read requires an exact inventory and bounded selection")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, context.Cause(ctx))
+	}
+	selected := make(map[string]archiveSelection, len(paths))
+	for _, path := range paths {
+		if _, exists := selected[path]; exists {
+			return nil, errors.New("npm member selection contains duplicates")
+		}
+		selected[path] = archiveSelection{}
+	}
+	matched := 0
+	for _, entry := range inventory.Entries() {
+		if _, wanted := selected[entry.Path]; !wanted {
+			continue
+		}
+		if entry.Directory || entry.Size > maxBytes {
+			return nil, errors.New("npm member is not regular or exceeds the selection budget")
+		}
+		maxBytes -= entry.Size
+		selected[entry.Path] = archiveSelection{size: entry.Size}
+		matched++
+	}
+	if matched != len(selected) {
+		return nil, errors.New("npm member does not exist in the selected inventory")
+	}
+
+	capture := &archiveCapture{selected: selected}
+	report, err := i.inspect(ctx, inventory.Artifact(), capture)
+	if err != nil {
+		return nil, errors.Join(err, context.Cause(ctx))
+	}
+	if len(report.Findings()) != 0 || !inventory.Equal(capture.inventory) {
+		return nil, errors.New("npm member source or complete inventory differs from its selection")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, context.Cause(ctx))
+	}
+	result := make(map[string][]byte, len(selected))
+	for path, member := range selected {
+		result[path] = member.body
+	}
+	return result, nil
+}
+
+type archiveSelection struct {
+	size int64
+	body []byte
+}
+
 type archiveCapture struct {
-	compressed   *io.LimitedReader
-	buffered     *bufio.Reader
-	decoded      *io.LimitedReader
-	digest       hash.Hash
-	entries      []artifactnpm.ArchiveEntry
-	manifest     []byte
-	inventory    artifactnpm.ArchiveInventory
-	selectedPath string
-	selectedBody []byte
+	compressed *io.LimitedReader
+	buffered   *bufio.Reader
+	decoded    *io.LimitedReader
+	digest     hash.Hash
+	entries    []artifactnpm.ArchiveEntry
+	manifest   []byte
+	inventory  artifactnpm.ArchiveInventory
+	selected   map[string]archiveSelection
+	visit      func(artifactnpm.ArchiveEntry, []byte) error
 }
 
 func (i *Inspector) openInventorySource(name string) (*os.File, error) {
@@ -91,31 +162,45 @@ func (c *archiveCapture) contents(reader *gzip.Reader) io.Reader {
 
 func (c *archiveCapture) entry(ctx context.Context, header *tar.Header, name string, reader io.Reader, manifest []byte) error {
 	item := artifactnpm.ArchiveEntry{Path: strings.TrimPrefix(name, "package/"), Directory: header.Typeflag == tar.TypeDir, Size: header.Size, Mode: header.Mode}
+	selection, selected := c.selected[item.Path]
+	if selected && (item.Directory || item.Size != selection.size) {
+		return errors.New("npm selected member type or size changed")
+	}
 	if !item.Directory {
 		digest := sha256.New()
 		if manifest != nil {
 			_, _ = digest.Write(manifest) // hash.Hash.Write never fails.
 			c.manifest = append([]byte(nil), manifest...)
-			if item.Path == c.selectedPath {
-				c.selectedBody = bytes.Clone(manifest)
+			if selected {
+				selection.body = bytes.Clone(manifest)
 			}
 		} else {
-			var selected bytes.Buffer
+			var payload bytes.Buffer
 			var writer io.Writer = digest
-			if item.Path == c.selectedPath {
-				writer = io.MultiWriter(digest, &selected)
+			if selected {
+				payload.Grow(int(item.Size))
+				writer = io.MultiWriter(digest, &payload)
 			}
 			if err := copyArchivePayload(ctx, writer, reader, header.Size); err != nil {
 				return err
 			}
-			if item.Path == c.selectedPath {
-				c.selectedBody = selected.Bytes()
+			if selected {
+				selection.body = payload.Bytes()
 			}
 		}
 		var err error
 		item.Digest, err = domain.NewSHA256Digest(hex.EncodeToString(digest.Sum(nil)))
 		if err != nil {
 			return err
+		}
+	}
+	if selected {
+		if c.visit != nil {
+			if err := c.visit(item, selection.body); err != nil {
+				return err
+			}
+		} else {
+			c.selected[item.Path] = selection
 		}
 	}
 	c.entries = append(c.entries, item)

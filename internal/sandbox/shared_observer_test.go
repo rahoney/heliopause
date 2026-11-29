@@ -626,6 +626,75 @@ func TestDecodeBunInstallerNetworkPreservesControlBoundary(t *testing.T) {
 	}
 }
 
+func TestSharedObserverSourceScannerRequiresSealedMountAndNoNetwork(t *testing.T) {
+	const container = "0123456789abcdef"
+	for _, tc := range []struct {
+		name  string
+		items []helperRecord
+		fault string
+	}{
+		{
+			name:  "sealed execution and terminal",
+			items: []helperRecord{{Kind: "mount-anchors-ready"}, {Kind: "process-exec-expected"}, {Kind: "stream-end"}},
+		},
+		{name: "exec before mount", items: []helperRecord{{Kind: "process-exec-expected"}}, fault: "TOPOLOGY_INVALID"},
+		{name: "end before mount", items: []helperRecord{{Kind: "stream-end"}}, fault: "TOPOLOGY_INVALID"},
+		{
+			name: "trusted control traffic is forbidden",
+			items: []helperRecord{{Kind: "trusted-control-network", EventSource: "CONNECT", Family: "INET6",
+				ProcessRelation: "DIRECT_EXEC_SESSION", ProcessClass: "PYTHON"}},
+			fault: "ATTRIBUTION_FAILURE",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := observerEndpoint(t)
+			observer, err := NewSharedObserver(endpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = observer.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			reader, err := observer.Start(ctx, container)
+			if err != nil {
+				t.Fatal(err)
+			}
+			observer.mu.Lock()
+			observer.streams[container].profile = sourceContentObserverProfile
+			observer.mu.Unlock()
+			writer, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: endpoint, Net: "unixgram"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			for _, item := range tc.items {
+				item.ContainerID = container
+				body, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := writer.Write(body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			record, err := reader.Next(ctx)
+			if tc.fault != "" {
+				var actual observerFault
+				if !errors.As(err, &actual) || actual.reason != tc.fault {
+					t.Fatalf("observer fault = %v, want %s", err, tc.fault)
+				}
+				return
+			}
+			if err != nil || record.Kind != "process-exec-expected" {
+				t.Fatalf("sealed execution = %v, %v", record, err)
+			}
+			if _, err := reader.Next(ctx); !errors.Is(err, io.EOF) {
+				t.Fatalf("observer terminal = %v", err)
+			}
+		})
+	}
+}
+
 func TestSharedObserverFailsClosedForUnknownContainer(t *testing.T) {
 	endpoint := observerEndpoint(t)
 	observer, err := NewSharedObserver(endpoint)
@@ -906,6 +975,10 @@ func TestObserverExpectedTopologyIsProfileBoundedAndArtifactFree(t *testing.T) {
 	}
 	if _, ok := observerExpectedTopology("artifact-provided"); ok {
 		t.Fatal("untrusted profile supplied expected topology")
+	}
+	scanner, ok := observerExpectedTopology(sourceContentObserverProfile)
+	if encoded, encodedOK := encodeExpectedTopology(scanner); !ok || !encodedOK || encoded != "/|oci-root|/||1|0|0|0" {
+		t.Fatalf("source scanner topology differs from the protected observer contract: %q", encoded)
 	}
 	if _, ok := encodeExpectedTopology([]observerMountExpectation{{Mountpoint: "/tmp/../work", Class: "workspace", Parent: "/", FSType: "tmpfs"}}); ok {
 		t.Fatal("non-normalized mountpoint was encoded")

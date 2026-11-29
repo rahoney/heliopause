@@ -87,14 +87,14 @@ func TestResponderReleaseRefusesForeignOrOversizedProgram(t *testing.T) {
 	binary := filepath.Join(root, "helox-linux-amd64")
 	buildNativeHeloxTest(t, binary)
 	assets := releaseAssets(t, root, binary)
-	if _, _, err := collectAssets(assets); err != nil {
+	if _, _, err := collectAssets(assets, false); err != nil {
 		t.Fatal("actual fixed responder refused", err)
 	}
 	for _, body := range [][]byte{[]byte("foreign program"), make([]byte, runtimeidentity.SandboxResponderMaxBytes+1)} {
 		if err := os.WriteFile(filepath.Join(root, runtimeidentity.SandboxResponderAssetName), body, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := collectAssets(assets); err == nil {
+		if _, _, err := collectAssets(assets, false); err == nil {
 			t.Fatal("invalid responder accepted by release producer")
 		}
 	}

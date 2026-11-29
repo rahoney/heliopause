@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -160,6 +161,29 @@ func TestRunCapturedClosedInputAndMinimalEnvironment(t *testing.T) {
 	output, err := executor.RunCaptured(context.Background(), "fixture", "-c", "if read value; then exit 91; fi; printf '%s|%s' \"$HOME\" \"${HTTPS_PROXY-unset}\"")
 	if err != nil || string(output.Stdout()) != executor.clientHome+"|unset" {
 		t.Fatalf("closed input or minimal environment changed: %v", err)
+	}
+}
+
+func TestRunCapturedCancellationUnblocksSourceInput(t *testing.T) {
+	t.Parallel()
+	executor := captureFixture(t)
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := executor.runCaptured(ctx, reader, "fixture", "-c", "exit 19")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("capture lost its cancellation cause: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled capture remained blocked on source input")
 	}
 }
 

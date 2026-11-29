@@ -71,6 +71,9 @@ func ValidateReleaseSBOM(body []byte, manifest ReleaseManifest) error {
 	if manifest.HasPipxRuntime() {
 		applications["pipx"] = runtimeidentity.PipxVersion
 	}
+	if manifest.HasSourceScanner() {
+		applications[runtimeidentity.SourceScannerComponent] = runtimeidentity.SourceScannerVersion
+	}
 	for _, item := range value.Components {
 		if version, found := applications[item.Name]; found {
 			if item.Type != "application" || item.Version != version || len(item.Properties) != 0 || seen[item.Name] {

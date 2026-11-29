@@ -119,7 +119,7 @@ func readRecordedRelease(ctx context.Context, record registration) (InstalledRel
 	var total int64 = int64(len(manifestBody))
 	for _, file := range selected {
 		mode := os.FileMode(0555)
-		if file.Role == "release-metadata" || file.IsRuntimeData() {
+		if file.IsPassivePayload() {
 			mode = 0444
 		}
 		if file.Size <= 0 || file.Size > 512<<20 || file.Size > (1<<30)-total {

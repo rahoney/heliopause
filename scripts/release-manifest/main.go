@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -163,6 +164,7 @@ func run(arguments []string) error {
 	manifestPath := flags.String("output", "", "release manifest output")
 	checksumsPath := flags.String("checksums-output", "", "canonical checksum output alongside the manifest")
 	bundle := flags.String("verify-bundle", "", "verify a complete bundle and print its exact file names")
+	withScanner := flags.Bool("with-source-scanner", false, "require the S04 scanner archive, notice and relink materials in the release")
 	var assets stringList
 	flags.Var(&assets, "asset", "release asset path (repeatable)")
 	if err := flags.Parse(arguments); err != nil {
@@ -172,7 +174,7 @@ func run(arguments []string) error {
 		return errors.New("positional arguments are not supported")
 	}
 	if *bundle != "" {
-		if len(assets) != 0 || *checksumsPath != "" || *manifestPath != "" || *runtimeLockPath != "" || *sbomPath != "" || *runtimeImagesPath != "" {
+		if len(assets) != 0 || *withScanner || *checksumsPath != "" || *manifestPath != "" || *runtimeLockPath != "" || *sbomPath != "" || *runtimeImagesPath != "" {
 			return errors.New("bundle verification cannot also build outputs")
 		}
 		names, err := verifyBundle(*bundle, *version, *commit, *workflowRun)
@@ -185,6 +187,9 @@ func run(arguments []string) error {
 			}
 		}
 		return nil
+	}
+	if *withScanner && !hasSourceScannerAsset(assets) {
+		return errors.New("release requires the fixed source scanner archive asset")
 	}
 	if err := buildRelease(*version, *commit, *workflowRun, *runtimeLockPath, *sbomPath, *runtimeImagesPath, *manifestPath, assets); err != nil {
 		return err
@@ -213,7 +218,8 @@ func buildRelease(version, commit, workflowRun, runtimeLockPath, sbomPath, runti
 	if err := json.Unmarshal(lockBody, &lock); err != nil || lock.SchemaVersion != 5 || lock.GVisor.Release == "" || !commitID.MatchString(lock.GVisor.Commit) || !releaseVersion.MatchString("v"+lock.PNPMTool.Version) || !releaseVersion.MatchString("v"+lock.BunTool.Version) || !releaseVersion.MatchString("v"+lock.PipxTool.Version) || lock.PipxTool.Architecture != "amd64" || lock.PipxTool.RuntimeImage != "python_image" {
 		return errors.New("runtime lock is invalid")
 	}
-	assets, primary, err := collectAssets(assetPaths)
+	withScanner := hasSourceScannerAsset(assetPaths)
+	assets, primary, err := collectAssets(assetPaths, withScanner)
 	if err != nil {
 		return err
 	}
@@ -224,7 +230,7 @@ func buildRelease(version, commit, workflowRun, runtimeLockPath, sbomPath, runti
 	if err != nil {
 		return err
 	}
-	if err := writeSBOM(sbomPath, version, commit, primary, lock.PNPMTool.Version, lock.BunTool.Version, distributions); err != nil {
+	if err := writeSBOM(sbomPath, version, commit, primary, lock.PNPMTool.Version, lock.BunTool.Version, distributions, withScanner); err != nil {
 		return err
 	}
 	sbom, err := fileRecord(sbomPath)
@@ -250,11 +256,20 @@ func buildRelease(version, commit, workflowRun, runtimeLockPath, sbomPath, runti
 		RuntimeImages: runtimeImages,
 		Assets:        assets,
 	}
+	if withScanner {
+		manifest.Schema = runtimeidentity.SourceScannerReleaseSchema
+	}
 	body, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeNewFile(manifestPath, append(body, '\n'))
+}
+
+func hasSourceScannerAsset(paths []string) bool {
+	return slices.ContainsFunc(paths, func(path string) bool {
+		return filepath.Base(path) == runtimeidentity.SourceScannerAssetName
+	})
 }
 
 func checkNativeAssetBindings(lock runtimeLock, assets []releaseAsset) error {
@@ -273,11 +288,11 @@ func checkNativeAssetBindings(lock runtimeLock, assets []releaseAsset) error {
 	return nil
 }
 
-func assetSpecs() map[string]struct {
+func assetSpecs(withScanner bool) map[string]struct {
 	platform string
 	role     string
 } {
-	return map[string]struct {
+	specs := map[string]struct {
 		platform string
 		role     string
 	}{
@@ -298,10 +313,16 @@ func assetSpecs() map[string]struct {
 		"helox-linux-amd64.deb":                   {platform: "linux/amd64", role: "os-package-deb"},
 		"helox-linux-amd64.rpm":                   {platform: "linux/amd64", role: "os-package-rpm"},
 	}
+	if withScanner {
+		specs[runtimeidentity.SourceScannerAssetName] = struct{ platform, role string }{"linux/amd64", runtimeidentity.SourceScannerRole}
+		specs[runtimeidentity.SourceScannerNoticeName] = struct{ platform, role string }{"linux/amd64", "release-metadata"}
+		specs[runtimeidentity.SourceScannerRelinkName] = struct{ platform, role string }{"linux/amd64", runtimeidentity.SourceScannerRelinkRole}
+	}
+	return specs
 }
 
-func collectAssets(paths []string) ([]releaseAsset, string, error) {
-	expected := assetSpecs()
+func collectAssets(paths []string, withScanner bool) ([]releaseAsset, string, error) {
+	expected := assetSpecs(withScanner)
 	if len(paths) != len(expected) {
 		return nil, "", errors.New("release asset set is incomplete")
 	}
@@ -323,6 +344,15 @@ func collectAssets(paths []string) ([]releaseAsset, string, error) {
 		assets = append(assets, releaseAsset{Name: record.Name, Platform: identity.platform, Role: identity.role, SHA256: record.SHA256, Size: record.Size})
 		if name == "helox-linux-amd64" {
 			primary = path
+		}
+		if name == runtimeidentity.SourceScannerAssetName && !runtimeidentity.MatchesSourceScannerArchive(record.SHA256, record.Size) {
+			return nil, "", errors.New("source scanner archive differs from its fixed release supply")
+		}
+		if name == runtimeidentity.SourceScannerNoticeName && !runtimeidentity.MatchesSourceScannerNotice(record.SHA256, record.Size) {
+			return nil, "", errors.New("source scanner notice differs from its fixed release supply")
+		}
+		if name == runtimeidentity.SourceScannerRelinkName && record.Size > runtimeidentity.SourceScannerRelinkMaxSize {
+			return nil, "", errors.New("source scanner relink asset exceeds its size bound")
 		}
 		if name == runtimeidentity.SandboxResponderAssetName {
 			if record.Size > runtimeidentity.SandboxResponderMaxBytes {
@@ -385,7 +415,7 @@ func pipxSourceDistributions(lock runtimeLock) ([]artifactpypi.PipxRuntimeDistri
 	return distributions, nil
 }
 
-func writeSBOM(path, version, commit, binary, pnpmVersion, bunVersion string, distributions []artifactpypi.PipxRuntimeDistribution) error {
+func writeSBOM(path, version, commit, binary, pnpmVersion, bunVersion string, distributions []artifactpypi.PipxRuntimeDistribution, withScanner bool) error {
 	build, err := buildinfo.ReadFile(binary)
 	if err != nil || build.Main.Path == "" {
 		return errors.New("read native helox build information")
@@ -400,6 +430,9 @@ func writeSBOM(path, version, commit, binary, pnpmVersion, bunVersion string, di
 	components = append(components, cyclonedxComponent{Type: "application", Name: "pnpm", Version: pnpmVersion})
 	components = append(components, cyclonedxComponent{Type: "application", Name: "bun", Version: bunVersion})
 	components = append(components, cyclonedxComponent{Type: "application", Name: runtimeidentity.SandboxResponderAssetName, Version: version})
+	if withScanner {
+		components = append(components, cyclonedxComponent{Type: "application", Name: runtimeidentity.SourceScannerComponent, Version: runtimeidentity.SourceScannerVersion})
+	}
 	for _, distribution := range distributions {
 		kind, name := "library", "pypi/"+distribution.Project
 		if distribution.Project == "pipx" {

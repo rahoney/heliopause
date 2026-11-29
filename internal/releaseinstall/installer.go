@@ -312,6 +312,9 @@ func readManifest(bundle string) (manifest, []byte, error) {
 		return manifest{}, nil, errors.New("release manifest is unavailable")
 	}
 	value, err := parseManifest(body)
+	if err == nil && value.Schema == runtimeidentity.SourceScannerReleaseSchema {
+		_, err = ParseReleaseManifest(body)
+	}
 	return value, body, err
 }
 
@@ -320,6 +323,10 @@ func selectFiles(value manifest, goos, goarch string) ([]asset, error) {
 	if goos == "linux" && goarch == "amd64" {
 		want["haa_gvisor_observer-linux-amd64"] = "gvisor-observer"
 		want["haa-network-policy-helper-linux-amd64"] = "network-policy-helper"
+		if value.Schema == runtimeidentity.SourceScannerReleaseSchema {
+			want[runtimeidentity.SourceScannerAssetName] = runtimeidentity.SourceScannerRole
+			want[runtimeidentity.SourceScannerNoticeName] = "release-metadata"
+		}
 		for _, item := range value.Assets {
 			if item.Name == runtimeidentity.SandboxResponderAssetName {
 				want[item.Name] = "sandbox-responder"
@@ -711,7 +718,7 @@ func syncDirectory(path string) error {
 // assetCopyMode is shared by the copier and interrupted-copy validation so DATA
 // and passive metadata never inherit the native executable permission ceiling.
 func assetCopyMode(item asset, executableMode, metadataMode os.FileMode) os.FileMode {
-	if item.Role == "release-metadata" || ReleaseFile(item).IsRuntimeData() {
+	if ReleaseFile(item).IsPassivePayload() {
 		return metadataMode
 	}
 	return executableMode

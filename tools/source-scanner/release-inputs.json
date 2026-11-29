@@ -1,0 +1,56 @@
+{
+  "target": "x86_64-unknown-linux-gnu",
+  "ubuntu_builder": "docker.io/library/ubuntu@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a",
+  "ubuntu_snapshot": "20261128T000000Z",
+  "rust_release": "1.90.0",
+  "rust_date": "2025-09-18",
+  "rust_components": {
+    "rustc": "48c2a42de9e92fcae8c24568f5fe40d5734696a6f80e83cc6d46eef1a78f13c9",
+    "cargo": "9853db03d68578a30972e2755c89c66aec035fec641cf8f3a7117c81eec2578d",
+    "rust-std": "663f4ab7945b392d5e5294dec1b050a66820a20e86f084ec37eeb0f2f7ff5569"
+  },
+  "typescript_generator": {
+    "release": "0.27.2",
+    "sha256": "7ed56d152c52437397b9fcaa43cf341f49933cecc1ca291843f0d347c6e2cb3a"
+  },
+  "supplemental_notices": {
+    "ast-grep.LICENSE": {
+      "crates": ["ast-grep-core-0.51.3", "ast-grep-language-0.51.3"],
+      "url": "https://raw.githubusercontent.com/ast-grep/ast-grep/22d84c44939dd93a128d2b29fd860563d86d4d92/LICENSE",
+      "sha256": "81471889c77b2161a3e4dcdb1b2e6ca382e485766132d92d5fe1d7497e7dd2d9"
+    },
+    "tree-sitter-typescript.LICENSE": {
+      "crates": ["tree-sitter-typescript-0.23.2"],
+      "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-typescript/f975a621f4e7f532fe322e13c4f79495e0a7b2e7/LICENSE",
+      "sha256": "49bf33cf78ef5897e4e161ce1517df7de1ae5042a65b6bcfd44401e0fc606559"
+    }
+  },
+  "native_notices": {
+    "/usr/share/doc/libc6/copyright": "d3c95b56fa33e28b57860580f0baf4e4f4de2a268a2b80f1d031a5191bade265",
+    "/usr/share/doc/libgcc-13-dev/copyright": "08c6f3dee4c19aa1e57eb7d4ad45829b2e99656313bd07fa0922e2553f500be5",
+    "/usr/share/common-licenses/LGPL-2.1": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+    "/usr/share/common-licenses/GPL-3": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+  },
+  "glibc_source": {
+    "directory": "pool/main/g/glibc",
+    "files": {
+      "glibc_2.39-0ubuntu8.12.dsc": "2dd63e1aef4623627bd67c1b8479baa585a68e98f27d2d4fe60d7cde57bcf7fc",
+      "glibc_2.39-0ubuntu8.12.debian.tar.xz": "cc7cf38a3060a282011e83c946b6cec1aebe9b04e21e133449abe28340a710f6",
+      "glibc_2.39.orig.tar.xz": "f77bd47cf8170c57365ae7bf86696c118adb3b120d3259c64c502d3dc1e2d926",
+      "glibc_2.39.orig.tar.xz.asc": "2cce427ef7933c17379f5514e4f0ccf8dffae5bf8c72f0f7e0bf8b8401f34be5"
+    }
+  },
+  "ubuntu_build_packages": {
+    "binutils": "2.42-4ubuntu2.11",
+    "binutils-x86-64-linux-gnu": "2.42-4ubuntu2.11",
+    "cpp-13-x86-64-linux-gnu": "13.3.0-6ubuntu2~24.04.1",
+    "gcc": "4:13.2.0-7ubuntu1",
+    "gcc-13": "13.3.0-6ubuntu2~24.04.1",
+    "gcc-13-x86-64-linux-gnu": "13.3.0-6ubuntu2~24.04.1",
+    "libc-dev-bin": "2.39-0ubuntu8.12",
+    "libc6": "2.39-0ubuntu8.12",
+    "libc6-dev": "2.39-0ubuntu8.12",
+    "libgcc-13-dev": "13.3.0-6ubuntu2~24.04.1",
+    "linux-libc-dev": "6.8.0-151.151"
+  }
+}

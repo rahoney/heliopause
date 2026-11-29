@@ -44,6 +44,12 @@ jobs:
           test "${GITHUB_REF_TYPE:-}" = tag
           dist="$RUNNER_TEMP/helox-release"
           mkdir -m 0700 "$dist"
+          scanner="$RUNNER_TEMP/helox-source-scanner"
+          bash tools/source-scanner/build-in-container.sh "$scanner"
+          install -m 0444 \
+            "$scanner/source-scanner-v3-linux-amd64.tar" \
+            "$scanner/source-scanner-NOTICE.txt" \
+            "$scanner/source-scanner-relink-linux-amd64.tar.gz" "$dist/"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=true -o "$dist/helox-linux-amd64" ./cmd/helox
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=true -o "$dist/helox-linux-arm64" ./cmd/helox
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -buildvcs=true -o "$dist/helox-darwin-amd64" ./cmd/helox
@@ -94,7 +100,7 @@ jobs:
             --assets-dir "$dist" \
             --output-dir "$dist" \
             --runtime-lock scripts/runtimes.lock.json \
-            --license LICENSE
+            --with-source-scanner --license LICENSE
           go run ./scripts/release-manifest \
             --version "$GITHUB_REF_NAME" \
             --commit "$GITHUB_SHA" \
@@ -104,6 +110,7 @@ jobs:
             --runtime-images "$dist/helox-runtime-images.json" \
             --output "$dist/helox-release-manifest.json" \
             --checksums-output "$dist/helox-release-checksums.txt" \
+            --with-source-scanner \
             --asset "$dist/helox-linux-amd64" \
             --asset "$dist/helox-linux-arm64" \
             --asset "$dist/helox-darwin-amd64" \
@@ -118,6 +125,9 @@ jobs:
             --asset "$dist/bun-NOTICE.txt" \
             --asset "$dist/pipx-runtime-linux-amd64.zip" \
             --asset "$dist/pipx-NOTICE.txt" \
+            --asset "$dist/source-scanner-v3-linux-amd64.tar" \
+            --asset "$dist/source-scanner-NOTICE.txt" \
+            --asset "$dist/source-scanner-relink-linux-amd64.tar.gz" \
             --asset "$dist/helox-linux-amd64.deb" \
             --asset "$dist/helox-linux-amd64.rpm"
       - name: Attest release candidate provenance

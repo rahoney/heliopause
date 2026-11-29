@@ -28,7 +28,10 @@ const (
 )
 
 // Inspector reads only the controlled Intake root and never extracts an archive.
-type Inspector struct{ intakeRoot string }
+type Inspector struct {
+	intakeRoot string
+	source     *sourceContentInspection
+}
 
 // NewInspector creates an npm static inspector for one explicit Intake root.
 func NewInspector(intakeRoot string) (*Inspector, error) {
@@ -40,6 +43,10 @@ func NewInspector(intakeRoot string) (*Inspector, error) {
 
 // Inspect validates archive structure and package manifest without executing or extracting content.
 func (i *Inspector) Inspect(ctx context.Context, artifact domain.AcquiredArtifact) (domain.InspectionReport, error) {
+	if i != nil && i.source != nil {
+		_, report, err := i.InspectArchive(ctx, artifact)
+		return report, err
+	}
 	return i.inspect(ctx, artifact, nil)
 }
 
@@ -263,5 +270,13 @@ func (i *Inspector) ExpectedChecks(ctx context.Context, artifact domain.Acquired
 	if err != nil {
 		return nil, err
 	}
-	return []domain.CheckRequirement{requirement}, nil
+	checks := []domain.CheckRequirement{requirement}
+	if i.source != nil {
+		source, err := domain.NewCheckRequirement(i.source.check, kind, true, i.source.profile)
+		if err != nil {
+			return nil, err
+		}
+		checks = append(checks, source)
+	}
+	return checks, nil
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/releaseinstall"
+	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
 
 // ReleaseSetInspector selects fixed passive metadata checks or the existing
@@ -46,7 +47,7 @@ func (i *ReleaseSetInspector) Inspect(ctx context.Context, artifact domain.Acqui
 			return pipxRuntimeIncomplete("P4_PIPX_RUNTIME_INSPECTION_UNAVAILABLE")
 		}
 		return i.pipx.Inspect(ctx, artifact)
-	case "helox-release-sbom.cdx.json", "helox-runtime-images.json", "pnpm-NOTICE.txt", "bun-NOTICE.txt", "pipx-NOTICE.txt":
+	case "helox-release-sbom.cdx.json", "helox-runtime-images.json", "pnpm-NOTICE.txt", "bun-NOTICE.txt", "pipx-NOTICE.txt", runtimeidentity.SourceScannerAssetName, runtimeidentity.SourceScannerNoticeName:
 		return i.inspectMetadata(ctx, artifact, manifest)
 	default:
 		return i.native.Inspect(ctx, artifact)
@@ -57,6 +58,9 @@ func (i *ReleaseSetInspector) inspectMetadata(ctx context.Context, artifact doma
 	limit := int64(1 << 20)
 	if artifact.Identity().Variant() == "helox-release-sbom.cdx.json" {
 		limit = 8 << 20
+	}
+	if artifact.Identity().Variant() == runtimeidentity.SourceScannerAssetName {
+		limit = runtimeidentity.SourceScannerArchiveSize
 	}
 	if artifact.Identity().Variant() == "pnpm-NOTICE.txt" || artifact.Identity().Variant() == "bun-NOTICE.txt" || artifact.Identity().Variant() == "pipx-NOTICE.txt" {
 		limit = 64 << 10
@@ -83,6 +87,18 @@ func (i *ReleaseSetInspector) inspectMetadata(ctx context.Context, artifact doma
 	sum := sha256.Sum256(body)
 	if uint64(len(body)) != artifact.SizeBytes() || hex.EncodeToString(sum[:]) != artifact.Digest().String() {
 		return i.invalidMetadata(artifact)
+	}
+	if artifact.Identity().Variant() == runtimeidentity.SourceScannerAssetName {
+		if !manifest.HasSourceScanner() || !runtimeidentity.MatchesSourceScannerArchive(hex.EncodeToString(sum[:]), int64(len(body))) {
+			return i.invalidMetadata(artifact)
+		}
+		return i.metadata.static.report(artifact, "release-metadata-schema", "The source scanner image archive matches the fixed release supply.", "")
+	}
+	if artifact.Identity().Variant() == runtimeidentity.SourceScannerNoticeName {
+		if !manifest.HasSourceScanner() || !runtimeidentity.MatchesSourceScannerNotice(hex.EncodeToString(sum[:]), int64(len(body))) {
+			return i.invalidMetadata(artifact)
+		}
+		return i.metadata.static.report(artifact, "release-metadata-schema", "The source scanner notice matches the fixed release supply.", "")
 	}
 	if artifact.Identity().Variant() == "helox-release-sbom.cdx.json" {
 		err = releaseinstall.ValidateReleaseSBOM(body, manifest)
@@ -119,7 +135,7 @@ func (i *ReleaseSetInspector) ExpectedChecks(ctx context.Context, a domain.Acqui
 		id, _ := domain.NewCheckID(pipxRuntimeCheck)
 		requirement, err := domain.NewCheckRequirement(id, kind, true, githubDynamicProfile(pipxRuntimeCheck))
 		return []domain.CheckRequirement{requirement}, err
-	case "helox-release-sbom.cdx.json", "helox-runtime-images.json", "pnpm-NOTICE.txt", "bun-NOTICE.txt", "pipx-NOTICE.txt":
+	case "helox-release-sbom.cdx.json", "helox-runtime-images.json", "pnpm-NOTICE.txt", "bun-NOTICE.txt", "pipx-NOTICE.txt", runtimeidentity.SourceScannerAssetName, runtimeidentity.SourceScannerNoticeName:
 		return i.metadata.static.ExpectedChecks(ctx, a, kind)
 	default:
 		planner, ok := i.native.(ports.CheckPlanner)
@@ -164,7 +180,7 @@ func (i *ReleaseSetInspector) selectedManifest(ctx context.Context, a domain.Acq
 		return empty, errors.New("release inspection subject is absent from the manifest")
 	}
 	switch name {
-	case "pipx-runtime-linux-amd64.zip", "helox-release-sbom.cdx.json", "helox-runtime-images.json", "pnpm-NOTICE.txt", "bun-NOTICE.txt", "pipx-NOTICE.txt":
+	case "pipx-runtime-linux-amd64.zip", "helox-release-sbom.cdx.json", "helox-runtime-images.json", "pnpm-NOTICE.txt", "bun-NOTICE.txt", "pipx-NOTICE.txt", runtimeidentity.SourceScannerAssetName, runtimeidentity.SourceScannerNoticeName:
 		return manifest, nil
 	}
 	native, err := manifest.NativeUpdateFiles()

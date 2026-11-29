@@ -1,6 +1,7 @@
 package npm
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -114,6 +115,12 @@ func (i ArchiveInventory) Valid() bool { return len(i.entries) != 0 }
 // Matches requires the full acquired subject, including its intake run handle.
 func (i ArchiveInventory) Matches(artifact domain.AcquiredArtifact) bool {
 	return i.Valid() && i.artifact == artifact
+}
+
+// Equal includes the acquisition identity, manifest and every member fact.
+func (i ArchiveInventory) Equal(other ArchiveInventory) bool {
+	return i.Matches(other.artifact) && bytes.Equal(i.manifest, other.manifest) &&
+		slices.Equal(i.entries, other.entries)
 }
 
 func (i ArchiveInventory) Artifact() domain.AcquiredArtifact { return i.artifact }

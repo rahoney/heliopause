@@ -181,7 +181,9 @@ func RunProtectedHealth(ctx context.Context, check func(context.Context, bool) e
 	if current.manifest.SHA256() != message.ManifestSHA256 || current.ClientUID() != old.ClientUID() || current.ClientGID() != old.ClientGID() {
 		return ErrHealth
 	}
-	if current.manifest.RuntimeLockSHA256() != old.manifest.RuntimeLockSHA256() || message.Mode == "ROLLBACK" && current.manifest.SHA256() != old.manifest.SHA256() {
+	if current.manifest.RuntimeLockSHA256() != old.manifest.RuntimeLockSHA256() ||
+		current.manifest.HasSourceScanner() != old.manifest.HasSourceScanner() ||
+		message.Mode == "ROLLBACK" && current.manifest.SHA256() != old.manifest.SHA256() {
 		return ErrHealth
 	}
 	if err := CheckRuntimeController(current); err != nil {

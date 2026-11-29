@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -53,7 +54,7 @@ func (m ReleaseManifest) GVisorRelease() string     { return m.value.RuntimeLock
 func (m ReleaseManifest) GVisorCommit() string      { return m.value.RuntimeLock.GVisorCommit }
 
 func (m ReleaseManifest) Files() []ReleaseFile {
-	if m.value.Schema != manifestSchema {
+	if m.value.Schema != manifestSchema && !m.HasSourceScanner() {
 		return nil
 	}
 	files := make([]ReleaseFile, 0, len(m.value.Assets)+2)
@@ -120,6 +121,16 @@ func (f ReleaseFile) IsRuntimeData() bool {
 	return f.Name == runtimeidentity.PipxRuntimeAssetName && f.Platform == "linux/amd64" && f.Role == "pipx-runtime"
 }
 
+// IsPassivePayload identifies files that retain read-only data modes.
+func (f ReleaseFile) IsPassivePayload() bool {
+	return f.Role == "release-metadata" || f.IsRuntimeData() ||
+		(f.Name == runtimeidentity.SourceScannerAssetName && f.Platform == "linux/amd64" && f.Role == runtimeidentity.SourceScannerRole)
+}
+
+func (m ReleaseManifest) HasSourceScanner() bool {
+	return m.value.Schema == runtimeidentity.SourceScannerReleaseSchema
+}
+
 func (m ReleaseManifest) HasPipxRuntime() bool {
 	for _, file := range m.Files() {
 		if file.IsRuntimeData() {
@@ -138,7 +149,7 @@ func (m ReleaseManifest) NativeUpdatePayloads() ([]ReleaseFile, error) {
 	}
 	files := append([]ReleaseFile(nil), native...)
 	for _, file := range m.Files() {
-		if file.Role == "release-metadata" || file.IsRuntimeData() {
+		if file.IsPassivePayload() {
 			files = append(files, file)
 		}
 	}
@@ -149,6 +160,9 @@ func (m ReleaseManifest) NativeUpdatePayloads() ([]ReleaseFile, error) {
 	if m.HasSandboxResponder() {
 		expected++
 	}
+	if m.HasSourceScanner() {
+		expected += 2
+	}
 	if len(files) != expected {
 		return nil, errors.New("native update payload set is incomplete")
 	}
@@ -158,7 +172,7 @@ func (m ReleaseManifest) NativeUpdatePayloads() ([]ReleaseFile, error) {
 
 func parseManifest(body []byte) (manifest, error) {
 	var value manifest
-	if json.Unmarshal(body, &value) != nil || value.Schema != manifestSchema || !versionPattern.MatchString(value.Version) || !commitPattern.MatchString(value.SourceCommit) || value.WorkflowRun == "" || len(value.Assets) == 0 {
+	if json.Unmarshal(body, &value) != nil || (value.Schema != manifestSchema && value.Schema != runtimeidentity.SourceScannerReleaseSchema) || !versionPattern.MatchString(value.Version) || !commitPattern.MatchString(value.SourceCommit) || value.WorkflowRun == "" || len(value.Assets) == 0 {
 		return manifest{}, errors.New("release manifest is invalid")
 	}
 	if !validRuntimeLock(value.RuntimeLock) || !validRecord(value.SBOM, sbomName) || !validRecord(value.RuntimeImages, runtimeImagesName) {
@@ -202,8 +216,18 @@ func ParseReleaseManifest(body []byte) (ReleaseManifest, error) {
 		runtimeidentity.PipxRuntimeAssetName:      {"linux/amd64", "pipx-runtime"},
 		"pipx-NOTICE.txt":                         {"linux/amd64", "release-metadata"},
 		runtimeidentity.SandboxResponderAssetName: {"linux/amd64", "sandbox-responder"},
+		runtimeidentity.SourceScannerAssetName:    {"linux/amd64", runtimeidentity.SourceScannerRole},
+		runtimeidentity.SourceScannerNoticeName:   {"linux/amd64", "release-metadata"},
+		runtimeidentity.SourceScannerRelinkName:   {"linux/amd64", runtimeidentity.SourceScannerRelinkRole},
 	}
-	if len(value.Assets) != 8 && len(value.Assets) != 9 && len(value.Assets) != 11 && len(value.Assets) != 13 && len(value.Assets) != 14 && len(value.Assets) != 15 && len(value.Assets) != 16 {
+	scannerRelease := value.Schema == runtimeidentity.SourceScannerReleaseSchema
+	assetCount := len(value.Assets)
+	if !scannerRelease {
+		delete(want, runtimeidentity.SourceScannerAssetName)
+		delete(want, runtimeidentity.SourceScannerNoticeName)
+		delete(want, runtimeidentity.SourceScannerRelinkName)
+	}
+	if scannerRelease && assetCount != len(want) || !scannerRelease && !slices.Contains([]int{8, 9, 11, 13, 14, 15, 16}, assetCount) {
 		return ReleaseManifest{}, errors.New("release asset set is incomplete")
 	}
 	seen := make(map[string]bool, len(value.Assets))
@@ -224,6 +248,15 @@ func ParseReleaseManifest(body []byte) (ReleaseManifest, error) {
 		if item.Name == runtimeidentity.SandboxResponderAssetName && item.Size > runtimeidentity.SandboxResponderMaxBytes {
 			return ReleaseManifest{}, errors.New("sandbox responder exceeds its fixed supply")
 		}
+		if item.Name == runtimeidentity.SourceScannerAssetName && !runtimeidentity.MatchesSourceScannerArchive(item.SHA256, item.Size) {
+			return ReleaseManifest{}, errors.New("source scanner differs from its fixed release supply")
+		}
+		if item.Name == runtimeidentity.SourceScannerNoticeName && !runtimeidentity.MatchesSourceScannerNotice(item.SHA256, item.Size) {
+			return ReleaseManifest{}, errors.New("source scanner notice differs from its fixed release supply")
+		}
+		if item.Name == runtimeidentity.SourceScannerRelinkName && item.Size > runtimeidentity.SourceScannerRelinkMaxSize {
+			return ReleaseManifest{}, errors.New("source scanner relink asset exceeds its size bound")
+		}
 		seen[item.Name] = true
 	}
 	if seen["pnpm-linux-amd64"] != seen["pnpm-NOTICE.txt"] || seen["pnpm-linux-amd64"] && !seen["haa-release-installer-linux-amd64"] {
@@ -235,7 +268,7 @@ func ParseReleaseManifest(body []byte) (ReleaseManifest, error) {
 	if seen[runtimeidentity.PipxRuntimeAssetName] != seen["pipx-NOTICE.txt"] || seen[runtimeidentity.PipxRuntimeAssetName] && !seen["bun-linux-amd64"] {
 		return ReleaseManifest{}, errors.New("pipx DATA and notices require the complete current release set")
 	}
-	if seen[runtimeidentity.SandboxResponderAssetName] && ((len(value.Assets) != 14 && len(value.Assets) != 16) || !seen["bun-linux-amd64"]) {
+	if seen[runtimeidentity.SandboxResponderAssetName] && ((!scannerRelease && assetCount != 14 && assetCount != 16) || !seen["bun-linux-amd64"]) {
 		return ReleaseManifest{}, errors.New("sandbox responder requires the complete current release set")
 	}
 	for name := range want {

@@ -45,16 +45,10 @@ func (i *Inspector) readExecutionEntryBody(ctx context.Context, entry artifactnp
 	if ctx == nil || !entry.Valid() {
 		return nil, errors.New("entry read requires a context and exact selected inventory")
 	}
-	capture := &archiveCapture{selectedPath: entry.Target().Path}
-	report, err := i.inspect(ctx, entry.Artifact(), capture)
+	target := entry.Target()
+	members, err := i.ReadArchiveMembers(ctx, entry.Inventory(), []string{target.Path}, target.Size)
 	if err != nil {
-		return nil, errors.Join(err, context.Cause(ctx))
+		return nil, err
 	}
-	if len(report.Findings()) != 0 || !entry.Matches(capture.inventory) {
-		return nil, errors.New("entry source or complete inventory differs from its selection")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, errors.Join(err, context.Cause(ctx))
-	}
-	return capture.selectedBody, nil
+	return members[target.Path], nil
 }

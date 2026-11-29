@@ -3,9 +3,11 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -39,16 +41,17 @@ func run(arguments []string) error {
 	output := flags.String("output-dir", "", "absolute existing package output directory")
 	lock := flags.String("runtime-lock", "scripts/runtimes.lock.json", "canonical runtime lock")
 	license := flags.String("license", "LICENSE", "repository license")
+	withScanner := flags.Bool("with-source-scanner", false, "include the S04 scanner and its notice as read-only data")
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("positional arguments are not supported")
 	}
-	return buildPackages(*version, *epoch, *assets, *output, *lock, *license)
+	return buildPackages(*version, *epoch, *assets, *output, *lock, *license, *withScanner)
 }
 
-func buildPackages(version string, epoch int64, assets, output, lock, license string) (resultErr error) {
+func buildPackages(version string, epoch int64, assets, output, lock, license string, withScanner bool) (resultErr error) {
 	core, _, _ := strings.Cut(strings.TrimPrefix(version, "v"), "-")
 	core, _, _ = strings.Cut(core, "+")
 	if len(version) > 128 || !semver.IsValid(version) || len(strings.Split(core, ".")) != 3 {
@@ -71,6 +74,21 @@ func buildPackages(version string, epoch int64, assets, output, lock, license st
 	versionRoot := "/usr/lib/heliopause/releases/" + version
 	mtime := time.Unix(epoch, 0).UTC()
 	content := files.Contents{}
+	if withScanner {
+		path := filepath.Join(assets, runtimeidentity.SourceScannerAssetName)
+		if err := verifySourceScannerInput(path, runtimeidentity.SourceScannerArchiveSize, runtimeidentity.MatchesSourceScannerArchive); err != nil {
+			return err
+		}
+		notice := filepath.Join(assets, runtimeidentity.SourceScannerNoticeName)
+		if err := verifySourceScannerInput(notice, runtimeidentity.SourceScannerNoticeSize, runtimeidentity.MatchesSourceScannerNotice); err != nil {
+			return err
+		}
+		content = append(content,
+			packageFile(path, versionRoot+"/"+runtimeidentity.SourceScannerAssetName, 0o444, mtime),
+			packageFile(notice, versionRoot+"/"+runtimeidentity.SourceScannerNoticeName, 0o444, mtime),
+			packageFile(notice, "/usr/share/doc/helox/"+runtimeidentity.SourceScannerNoticeName, 0o444, mtime),
+		)
+	}
 	for _, input := range []struct {
 		source, destination string
 		mode                os.FileMode
@@ -145,6 +163,23 @@ func buildPackages(version string, epoch int64, assets, output, lock, license st
 		if err := errors.Join(buildErr, file.Close()); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func verifySourceScannerInput(path string, expectedSize int64, matches func(string, int64) bool) error {
+	if err := regularInput(path); err != nil {
+		return err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	digest := sha256.New()
+	size, err := io.Copy(digest, io.LimitReader(file, expectedSize+1))
+	if err != nil || !matches(fmt.Sprintf("%x", digest.Sum(nil)), size) {
+		return fmt.Errorf("package %s differs from its fixed release supply", filepath.Base(path))
 	}
 	return nil
 }

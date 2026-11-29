@@ -33,6 +33,56 @@ func executionReadFixture(t *testing.T, entries []tarEntry, command string) (*In
 	return inspector, inventory, entry, root
 }
 
+func TestReadArchiveMembersChecksEntireInventoryAndSelectionBudget(t *testing.T) {
+	ctx := context.Background()
+	const source = "console.log('fixture')\n"
+	const manifest = `{"name":"tiny","version":"1.2.3","bin":"cli.js"}`
+	inspector, inventory, _, _ := executionReadFixture(t, []tarEntry{
+		{name: "package/cli.js", body: source},
+		{name: "package/empty.ts", body: ""},
+		{name: "package/resource.c", body: "resource"},
+		{name: "package/package.json", body: manifest},
+	}, "")
+	selected := []string{"package.json", "empty.ts", "cli.js"}
+	limit := int64(len(source) + len(manifest))
+	members, err := inspector.ReadArchiveMembers(ctx, inventory, selected, limit)
+	if err != nil || len(members) != len(selected) {
+		t.Fatal("bound member selection failed", err)
+	}
+	empty, present := members["empty.ts"]
+	if !present || len(empty) != 0 || string(members["cli.js"]) != source || string(members["package.json"]) != manifest {
+		t.Fatal("member bytes or empty file identity changed")
+	}
+
+	entries := inventory.Entries()
+	for index := range entries {
+		if entries[index].Path == "resource.c" {
+			entries[index].Digest = nodeReadDigest(t, []byte("foreign"))
+		}
+	}
+	foreign, err := artifactnpm.NewArchiveInventory(inventory.Artifact(), entries, inventory.Manifest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name      string
+		inventory artifactnpm.ArchiveInventory
+		paths     []string
+		maxBytes  int64
+	}{
+		{"aggregate budget", inventory, selected, limit - 1},
+		{"duplicate", inventory, []string{"cli.js", "cli.js"}, limit},
+		{"missing", inventory, []string{"cli.js", "missing.js"}, limit},
+		{"changed unselected member", foreign, selected, limit},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got, err := inspector.ReadArchiveMembers(ctx, test.inventory, test.paths, test.maxBytes); err == nil || got != nil {
+				t.Fatal("invalid selection returned bytes", err)
+			}
+		})
+	}
+}
+
 func nodeReadDigest(t *testing.T, body []byte) domain.ContentDigest {
 	t.Helper()
 	sum := sha256.Sum256(body)

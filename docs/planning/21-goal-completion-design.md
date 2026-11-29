@@ -701,18 +701,20 @@ CI 전체 시간이 사용자 검사 시간인 것처럼 설명하거나 측정 
 소유한 안전한 archive/member inventory를 재사용한다. 별도 경로로 다시 무제한 압축 해제하지
 않는다. 생태계 composite에 내용 검사 결과를 합치고 기존 구조 검사 결과를 보존한다.
 
-설계상 source analyzer 후보는 **고정 Semgrep CE의 offline 실행 + 저장소가 관리하는 작은
-규칙 묶음**이다. 여러 언어의 새 AST/taint engine을 자체 개발하거나 자동 원격 rule download를
-하지 않는다. 이는 이번에 dependency를 채택·설치했다는 뜻이 아니다. 구현 작업의 첫 단계에서
-exact version/artifact digest/라이선스·재배포 조건/지원 문법/실제 runtime 호환성을 기존
-trusted-tool 공급 절차로 검토하고 고정한다. 그 조건을 충족하지 못하면 tool adoption은
-BLOCKED이며 다른 engine으로 조용히 바꾸지 않고 비교 근거와 변경 설계를 남긴다.
+R8에서 기존 Semgrep 구현의 채택을 종료했다. 현재 비교 검증을 통과한 후보는
+**고정 ast-grep Rust API의 직접 파싱·매칭 + 저장소가 관리하는 작은 규칙 묶음**이다.
+후보는 파일마다 구조화된 구문 상태를 검사하고 완전한 대상에 규칙을 실행한다.
+엔진·문법·규칙의 출처와 해시, 라이선스·재배포 조건, 실제 보호된 runtime 호환성은 기존
+trusted-tool 공급 절차에서 확인하고 고정한다. 자체 AST/taint engine과 원격 규칙 다운로드는
+도입하지 않는다. 비교 검증은 제품 엔진 채택·설치와 구분한다.
+[후보 검증 근거](./evidence/recovery-20261115/s04-scope-tool-review.txt)
 
-[Semgrep CE 공식 지원표](https://docs.semgrep.dev/semgrep-ce-languages)의 JS/TS/Python/Go/Rust/HCL
-지원은 community 수준이며 분석 한계가 있다. 제품이 실제 선택한 언어·rule·parsing 결과로
-coverage를 표시한다. 상용 interfile 분석을 CE 기능이라고 쓰지 않는다.
+JS/TS/Python/Go/Rust/HCL의 적용과 coverage는 검증한 작업의 실제 대상·규칙·파싱 결과로
+표시한다. 선언 언어 범위 밖의 동봉 파일은 구조·무결성·빌드·바이너리 등 적용되는 기존
+검사와 범위 한계를 기록한다. 동일 검사 작업 안에서 대상 묶음을 처리하되 결과는 각각의
+정확한 아티팩트에 귀속한다.
 
-- trusted rule pack만 사용한다. Artifact 안의 `.semgrep*`, ignore/config, plugin, 자동 수정,
+- trusted rule pack만 사용한다. Artifact 안의 ignore/config, 제외 지시, plugin, 자동 수정,
   metrics/upload를 실행 입력으로 채택하지 않는다. target은 읽기 전용·network 없음·출력 제한.
 - 초기 rule 범주는 credential 파일/환경 탐색→전송, install-time 외부 명령/다운로드·실행,
   의심스러운 decode→dynamic execution, startup/persistence 변경이다. 단순 `getenv`·`eval`
@@ -725,9 +727,13 @@ coverage를 표시한다. 상용 interfile 분석을 CE 기능이라고 쓰지 �
   inventory에 bounded byte-pattern/위험 section·실행 권한 facts를 연결하는 별도 capability로
   표시한다. 자체 disassembler/범용 decompiler를 만들지 않는다. 분석하지 못하는 packed
   content와 지원하지 않는 형식은 limitation/required 상태로 전달한다.
-- scanner exit code와 검사 finding 유무를 분리하고 subject digest·scanner/rule digest·
-  실제 scanned/skipped inventory를 S09에 전달한다. scanner 공급물 자체도 untrusted
-  Artifact와 분리된 고정 도구여야 한다.
+- 검사 완료와 finding 유무를 독립적으로 기록한다. S09에 넘기기 전 신뢰된 호출자가 계획의
+  Run·subject·profile과 멤버별 digest·결과 목록을 대조한다. 누락·중복·귀속 불일치·
+  출력이 잘린 필수 검사는 자동 ALLOW 조건을 충족하지 못한다. scanner 공급물과 규칙은
+  untrusted Artifact에서 분리한다.
+- 보호된 작업은 기존 D3 실행 주체 인증과 관찰기 등록·종료를 사용한다. 검사기에 해당하는
+  고정 프로필과 읽기 전용 입력 경계가 성립한 뒤에 실행하고, 출력과 별도로 관찰 종료 및
+  자원 회수를 확인한다. 각 조건은 동일 S04 작업의 실행 근거로 검증한다.
 
 완료: 각 지원 언어에서 정상/의심 fixture의 실제 scanner 결과, skip/parse/timeout/도구
 변조·rule 변조·출력 위조/주입 거부, transitive artifact 연결, source/binary coverage 차이,

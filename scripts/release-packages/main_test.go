@@ -54,7 +54,7 @@ func fixture(t *testing.T) packageFixture {
 
 func TestPackagesContainBoundedPayloadAndAreReproducible(t *testing.T) {
 	f := fixture(t)
-	if err := buildPackages("v1.2.3", testEpoch, f.assets, f.output, f.lock, f.license); err != nil {
+	if err := buildPackages("v1.2.3", testEpoch, f.assets, f.output, f.lock, f.license, false); err != nil {
 		t.Fatal(err)
 	}
 	second := filepath.Join(t.TempDir(), "second")
@@ -70,7 +70,7 @@ func TestPackagesContainBoundedPayloadAndAreReproducible(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := buildPackages("v1.2.3", testEpoch, f.assets, second, f.lock, f.license); err != nil {
+	if err := buildPackages("v1.2.3", testEpoch, f.assets, second, f.lock, f.license, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, format := range packageFormats {
@@ -173,7 +173,7 @@ func TestPackageInputRejectionPreservesExistingOutputs(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := buildPackages(version, epoch, f.assets, f.output, f.lock, f.license); err == nil {
+			if err := buildPackages(version, epoch, f.assets, f.output, f.lock, f.license, false); err == nil {
 				t.Fatal("invalid package input accepted")
 			}
 			entries, err := os.ReadDir(f.output)
@@ -188,6 +188,26 @@ func TestPackageInputRejectionPreservesExistingOutputs(t *testing.T) {
 				t.Fatal("invalid input produced partial output")
 			}
 		})
+	}
+}
+
+func TestPackagesRefuseMissingOrSubstitutedSourceScanner(t *testing.T) {
+	f := fixture(t)
+	build := func() error {
+		return buildPackages("v1.2.3", testEpoch, f.assets, f.output, f.lock, f.license, true)
+	}
+	if err := build(); err == nil {
+		t.Fatal("source scanner package succeeded with missing input")
+	}
+	replacement := make([]byte, runtimeidentity.SourceScannerArchiveSize)
+	if err := os.WriteFile(filepath.Join(f.assets, runtimeidentity.SourceScannerAssetName), replacement, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := build(); err == nil || !strings.Contains(err.Error(), "differs from its fixed release supply") {
+		t.Fatal("package accepted substituted scanner image bytes", err)
+	}
+	if entries, err := os.ReadDir(f.output); err != nil || len(entries) != 0 {
+		t.Fatal("rejected inputs left package outputs", err)
 	}
 }
 

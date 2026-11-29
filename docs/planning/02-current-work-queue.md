@@ -196,6 +196,34 @@ R8과 D5를 완료했다. 이 절의 이전 단계 기록은 당시 범위이며
 
 - **S04 선행 연결 확인 완료 · 착수 가능**. 설치·업데이트·일괄 명령의 기존 실물 및 원복 근거를 연결했다. S09에서 필수 검사 누락·프로필 불일치 시에도 C01 완료를 먼저 기록하던 경로를 교정했다. 단일·배치·설치/업데이트·빌드 검사에서 정확한 계획과 증거를 검증한 뒤 수명 완료를 기록한다. 표적 회귀 12개와 전체 로컬 `quick` 통과. 다음은 S04 적용 범위와 도구·규칙 검토다. 동적 검사 보강 재논의와 보강 전체 수용은 별도 OPEN이다. [S04 선행 작업과 시험 근거](./evidence/recovery-20261115/s04-entry-prerequisites.txt)
 
+- **S04 적용 범위·초기 도구 비교 완료**. `8a457ea`에서 기존 archive owner, 검사 계획, 자원 수명을 대조했다. ast-grep CLI와 Python API는 일부 미검사·불완전 파싱을 정상 0건과 구분하지 못해 단독 채택을 보류한다. 다음은 동일 버전 Rust core에서 파일별 구문 상태와 결과 귀속을 검증하는 일이다. `358adf9` 및 `9a9183e`의 기존 정상 입력과 한도를 유지한다. S04 구현·연결·검증·수용은 OPEN이다. [S04 범위·도구 비교 기록](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 파일별 구문 상태·결과 귀속 교정 검증 완료**. 고정 ast-grep Rust API에서 정상 0건과 파싱 미완료를 구분했다. Linux x86_64의 두 묶음에서 멤버 21개, 결과 오류 거부 11개, 기존 M6 정책 연계 5개를 확인했다. 다음은 검증된 archive owner와 보호된 런타임에 적용할 후보의 도구 공급·규칙·D1 적용 근거를 검토하는 일이다. 독립 gVisor 시험은 작업 관찰기 소켓이 없어 parser 시작 전 종료했다. S04 제품 구현·연결·qualification·수용은 OPEN이다. [S04 교정 검증](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 gVisor 검사기 실행 확인 · 제품 보호 경로 BLOCKED**. gVisor에서 고정 시험 검사기의 21개 결과와 11개 거부를 runc와 동일하게 확인했다. 임시 바이너리는 D3가 설치된 CLI 실행 파일과 다른 inode로 거부했다. 독립 관찰 시험은 `PROFILE_LOOKUP_FAILURE`로 종료했다. 고정 공급물과 S04에 맞는 관찰 프로필을 기존 보호 실행에 등록하고 동일 후보의 D1·기준선 검증을 마쳐야 제품 연결을 닫을 수 있다. 공유 설치·신뢰 설정을 유지했다. [보호된 실행 대조](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 npm 파일 묶음 읽기 구현 · 전체 검증 보류**. 전체 원본 목록과 digest를 확인한 파일만 반환하는 읽기 경로를 기존 Node/Bun 소비자가 사용한다. npm 패키지·제품과 시험 빌드·워크플로·vet·Staticcheck 통과. Quick의 기본 시험은 별도 PyPI 반입 패키지에서 300.123초에 만료됐다. 같은 충돌 시험 단독 대조는 `8a457ea` 1.519초와 현재 1.721초 모두 통과했으며 전체 실행의 누적 지연 원인은 미확정이다. S04 보호 실행 연결과 전체 수용은 OPEN이다. [코드와 결과 대조](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **PyPI 반입의 로컬 기본 시험 지연 교정 검증 완료**. 반입 전체 동일 시험의 ext4 기준 `8a457ea` 138.310초, 현재 201.188초, 같은 현재 바이너리의 tmpfs 진단 18.730초가 각각 PASS다. ext4 원장 fsync의 저널 대기와 저장소 교차 효과를 확인했다. 다음은 S04의 고정 검사기 공급과 관찰 프로필 연결이다. 로컬 회귀 확인은 ext4에서 패키지 동시 실행 2개로 기본 시험 전체를 179.055초에 통과했다(반입 157.429초, 실패 0). 기존 Quick의 앞단 검증과 교정한 기본 시험의 근거를 연결했다. [시간 대조와 교정](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 고정 검사기와 관찰 프로필 후보 검증 완료 · 제품 연결 OPEN**. 고정 npm JS/TS/TSX 검사기와 전용 프로필을 네트워크 없는 읽기 전용 gVisor 실행에서 함께 확인했다. 실제 최초 거부는 Rust worker의 자기 `/proc/<tgid>/maps` 읽기였다. 증명된 OCI 루트와 읽기 flags에만 맞춘 교정 후 동일 보고서와 `stream-end`를 확인했다. C++ 기존 회귀와 신규 경계, 영향받는 Go 패키지 3개 통과. 다음은 독립 D1 검토, 정식 공급·신원 검증, npm 실행과 S09 보고서 대조 연결이다. S04 전체 구현·연결·qualification·수용은 OPEN이다. [보호 실행 후보와 최초 오류](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 npm 보고서 귀속 후보 검증 완료 · 제품 활성화 OPEN**. 단일/설치와 프로젝트 업데이트의 기존 archive owner에 설정된 S04 필수 검사 선언과 결과를 연결했다. 실제 gVisor 보고서 재생, 누락·다른 Run·해시·프로필 거부, 의심 결과 검토와 이전 BLOCK 우선, 기존 프로젝트 동적 검사 보존을 확인했다. 배포 잠금의 검사기 식별자가 없고 1MiB 후보의 npm 실물 범위는 미확인이다. 정식 보호 실행·공급물 자격을 준비하려면 현재 D1 독립 검토와 배포 식별자를 확정해야 한다. [제품 적용 검토 근거](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 검사기 이미지 공급 후보 검증 완료 · 제품 활성화 OPEN**. Rust 1.90.0과 잠금 crate 66개를 해시 대조했다. 별도 경로의 두 오프라인 빌드가 같은 Linux amd64 이미지 바이트를 냈다. Docker가 정확한 config·layer를 읽었고 같은 worker로 gVisor 보고서를 대조했다. 공급 변조·잘못된 worker 7건은 거부했다. 독립 D1 검토, 정식 서명·설치 신원 도입, 적용 범위·예산 및 설치 CLI의 보호 실행 종단 시험이 남았다. [공급 후보 식별자와 검증](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 npm 입력 범위 검증 완료 · 제품 활성화 정지선**. 동일 공개 표본 6개가 기존 구조를 통과했다. 현재 S04 단일 요청은 4개를 거부한다. 기존 Node 준비에서 통과한 같은 SRI의 TypeScript는 파일 3개가 각각 1MiB를 넘고, RxJS/TypeScript의 정상 선언 구문 4개는 고정 문법에서 미완료였다. 입력 분할은 lodash/Prettier 전체와 RxJS 전송에 유효했다. 다음은 원본 파일 전체를 보존하는 보호 전송과 고정 문법 교정의 후보 비교다. 제품 한도·시험·지원은 기존 계약을 따른다. [정지선 대조 및 검증](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 전송·TypeScript 문법 교정 후보 검증 완료**. 원본 검증과 파일 전체 전송을 연결하고 고정 TypeScript/TSX 문법의 두 규칙을 교정했다. 256MiB 격리에서 같은 npm 표본 6개·2,486파일 완료 및 OOM 0을 확인했다. TypeScript/RxJS는 로컬 gVisor에서 보고서가 바이트 단위로 일치했다. 최종 공급 후보에서 독립 D1 검토, 서명된 배포 설치와 실제 D3 npm 설치·업데이트 종단은 OPEN이다. [교정과 같은 입력 재검증](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 보호 실행 어댑터 로컬 검증 완료 · 제품 연결 OPEN**. 고정 이미지 신원과 컨테이너 설정을 실제 로컬 Docker의 생성 단계까지 대조했다. Go 회귀 시험에서 기존 D3 경계, 관찰 정상 종료, 정확한 컨테이너 회수 확인 뒤에만 보고서를 반환했다. S04 전체 `IMPLEMENTED=NO / WIRED=NO / QUALIFIED=NO / ACCEPTANCE_CLOSED=NO`다. 독립 D1 검토와 서명 공급 검증 뒤 설치 CLI에서 npm 설치·업데이트 종단을 확인해야 한다. [보호 실행 검증](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 npm D1 교정 검증 및 독립 재검토 완료 · 제품 연결 OPEN**. 기존 최대 10,000개 아카이브 항목에서 v2 출력 제한 실패를 재현하고 v3의 9,999개 결과를 같은 1MiB 안에서 검증했다. 프로젝트 예산 선행, 부분 발견의 근거 보존, stdin 취소 교정까지 이 후보의 독립 `APPROVE`를 받았다. 설치된 CLI는 `9a9183e`이고 현재 release manifest에는 새 검사기 공급물이 없다. 다음은 기존 release·초기 설치의 검증 경로에 공급물을 연결하고 서명된 후보로 실제 D3 npm 설치·업데이트를 확인하는 일이다. [D1 교정과 결과](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 릴리스 묶음·설치 데이터 연결 로컬 검증**. 기존 producer로 v3 검사기 아카이브를 필수 자산으로 선언하는 새 manifest, SBOM, 체크섬을 만들고 DEB·RPM과 임시 사용자 설치에서 같은 실제 아카이브를 확인했다. 이전 manifest는 계속 읽으며 신규 형식의 누락·변조·다른 역할을 거부한다. 기존 Release Build에서 재현 빌드·공급과 NOTICE를 연결하고 서명된 초기 준비·실행 검증을 해야 한다. 실제 제품 S04 활성화와 설치·업데이트 D3 종단은 OPEN이다. [배포 묶음 검증](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
+- **S04 Release Build 재현 빌드·배포 묶음 로컬 검증 완료**. 고정 Ubuntu 이미지·서명 저장소 스냅샷·Rust 입력으로 두 격리 경로에서 검토된 v3 이미지, NOTICE, 재링크 자료가 각각 바이트 단위로 일치했다. 기존 Release Build의 attestation 대상과 manifest·체크섬으로 세 자산을 연결했다. DEB·RPM과 임시 사용자 설치에는 이미지와 NOTICE가 포함된다. 배포용 재링크 자료는 릴리스 자산으로 제공하며 설치 payload에는 선택되지 않는다. 다음은 승인된 보호 릴리스의 서명 후보로 초기 준비·활성 이미지 등록과 설치 CLI의 실제 D3 npm 설치·업데이트를 검증하는 일이다. S04 전체 qualification과 수용은 OPEN이다. [재현 빌드와 묶음 검증](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
 ## 1. 현재 상태
 
 ```text

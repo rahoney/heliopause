@@ -29,6 +29,14 @@ func newD3Fixture(t *testing.T, runner policyRunner) *d3Recovery {
 	return &d3Recovery{journal: journal, runner: runner}
 }
 
+func TestStartSourceScannerRequiresActiveD3(t *testing.T) {
+	executor := &Executor{}
+	id := strings.Repeat("a", 64)
+	if output, err := executor.StartSourceScanner(context.Background(), id, strings.NewReader("fixture")); err == nil || err.Error() != "protected source scanner requires D3 recovery" || output != nil {
+		t.Fatalf("unprotected scanner returned %q, %v", output, err)
+	}
+}
+
 func TestD3RetiresOnlyRecordedObserverInode(t *testing.T) {
 	directory := t.TempDir()
 	name := ".heliopause-supervisor.lock"

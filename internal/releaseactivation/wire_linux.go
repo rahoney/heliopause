@@ -196,7 +196,9 @@ func (r wireRelease) verify(ctx context.Context, current InstalledRelease) ([]by
 		return nil, ErrUntrusted
 	}
 	comparison := semver.Compare(r.manifest.Version(), current.Version())
-	if comparison < 0 || (comparison == 0 && r.manifest.SHA256() != current.manifest.SHA256()) || r.manifest.RuntimeLockSHA256() != current.manifest.RuntimeLockSHA256() || r.manifest.GVisorRelease() != current.manifest.GVisorRelease() || r.manifest.GVisorCommit() != current.manifest.GVisorCommit() {
+	if comparison < 0 || (comparison == 0 && r.manifest.SHA256() != current.manifest.SHA256()) ||
+		r.manifest.HasSourceScanner() != current.manifest.HasSourceScanner() ||
+		r.manifest.RuntimeLockSHA256() != current.manifest.RuntimeLockSHA256() || r.manifest.GVisorRelease() != current.manifest.GVisorRelease() || r.manifest.GVisorCommit() != current.manifest.GVisorCommit() {
 		return nil, ErrUntrusted
 	}
 	return r.verifyProvenance(ctx)

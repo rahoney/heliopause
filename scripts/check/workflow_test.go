@@ -104,6 +104,10 @@ func TestValidateReleaseWorkflowRejectsSecurityRegressions(t *testing.T) {
 		"duplicate uv image inspection":  strings.Replace(string(contents), `          docker buildx imagetools inspect "$uv_image" >/dev/null`, "          docker buildx imagetools inspect \"$uv_image\" >/dev/null\n          docker buildx imagetools inspect \"$uv_image\" >/dev/null", 1),
 		"commented installer build":      strings.Replace(string(contents), `          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=true -o "$dist/haa-release-installer-linux-amd64"`, `          # CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=true -o "$dist/haa-release-installer-linux-amd64"`, 1),
 		"missing installer identity":     strings.Replace(string(contents), `--asset "$dist/haa-release-installer-linux-amd64"`, `--asset "$dist/unbound-installer"`, 1),
+		"missing scanner builder":        strings.Replace(string(contents), `bash tools/source-scanner/build-in-container.sh "$scanner"`, `echo skipped`, 1),
+		"missing scanner package data":   strings.Replace(string(contents), `--with-source-scanner --license LICENSE`, `--license LICENSE`, 1),
+		"missing scanner notice":         strings.Replace(string(contents), `--asset "$dist/source-scanner-NOTICE.txt"`, `--asset "$dist/unbound-notice"`, 1),
+		"missing scanner relink":         strings.Replace(string(contents), `--asset "$dist/source-scanner-relink-linux-amd64.tar.gz"`, `--asset "$dist/unbound-relink"`, 1),
 		"echoed installer build":         strings.Replace(string(contents), `          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=true -o "$dist/haa-release-installer-linux-amd64"`, `          echo CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=true -o "$dist/haa-release-installer-linux-amd64"`, 1),
 	}
 	for name, fixture := range tests {

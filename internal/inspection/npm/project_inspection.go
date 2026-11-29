@@ -30,6 +30,7 @@ type npmProjectInspectionState struct {
 	subject              domain.AcquiredArtifact
 	instances            []string
 	leaves               []domain.InspectionReport
+	source               domain.InspectionReport
 	attempted, completed int
 	failed               bool
 }
@@ -63,6 +64,18 @@ func inspectNPMProjectPlan(ctx context.Context, plan npmProjectInspectionPlan) (
 		reports := make(map[domain.DependencyNodeID]domain.InspectionReport, len(states))
 		for _, state := range states {
 			leaves := append([]domain.InspectionReport{}, state.leaves...)
+			if plan.static.source != nil {
+				source := state.source
+				if source.Execution().ID().String() == "" {
+					var err error
+					source, err = plan.static.source.report(state.subject, "S04_SOURCE_PROJECT_PREFLIGHT_INCOMPLETE",
+						"Source inspection requires complete project archive validation.", "")
+					if err != nil {
+						return nil, errors.Join(cause, err)
+					}
+				}
+				leaves = append(leaves, source)
+			}
 			coverage, err := npmProjectCoverageReport(state.subject, len(state.instances), state.attempted, state.completed, state.failed, plan.client)
 			if err != nil {
 				return nil, errors.Join(cause, err)
@@ -88,7 +101,7 @@ func inspectNPMProjectPlan(ctx context.Context, plan npmProjectInspectionPlan) (
 	ready := true
 	for index := range states {
 		state := &states[index]
-		inventory, report, err := plan.static.InspectArchive(ctx, state.subject)
+		inventory, report, err := plan.static.measureArchive(ctx, state.subject)
 		if len(report.Executions()) != 0 {
 			state.leaves = append(state.leaves, report)
 		}
@@ -109,6 +122,16 @@ func inspectNPMProjectPlan(ctx context.Context, plan npmProjectInspectionPlan) (
 	}
 	if err := budget.Complete(); err != nil {
 		return finish(err)
+	}
+	if plan.static.source != nil {
+		for index := range states {
+			state := &states[index]
+			report, err := plan.static.inspectSourceContent(ctx, state.subject, inventories[index])
+			if err != nil {
+				return finish(err)
+			}
+			state.source = report
+		}
 	}
 	if err := plan.prepare(ctx, inventories); err != nil {
 		return finish(err)
