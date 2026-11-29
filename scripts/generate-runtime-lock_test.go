@@ -106,6 +106,9 @@ func TestRuntimeLockRejectsUnboundUVSupply(t *testing.T) {
 		"foreign publisher": func(l *runtimeLock) {
 			l.UVImage.Reference = strings.Replace(l.UVImage.Reference, "astral-sh", "foreign", 1)
 		},
+		"foreign registry": func(l *runtimeLock) {
+			l.UVImage.Reference = strings.Replace(l.UVImage.Reference, "ghcr.io/", "ghcr-io/", 1)
+		},
 		"different version":       func(l *runtimeLock) { l.UVImage.Version = "0.0.1" },
 		"missing source":          func(l *runtimeLock) { l.UVImage.Provenance.SourceCommit = "" },
 		"missing bundle":          func(l *runtimeLock) { l.UVImage.Provenance.BundleSHA256 = "" },
