@@ -226,6 +226,12 @@ R8과 D5를 완료했다. 이 절의 이전 단계 기록은 당시 범위이며
 
 - **S04 설치된 npm 명령의 검사 연결 교정 · 서명 후보 대기**. `8362250`의 릴리스 생산 경로는 검사기를 포함했으나 구성 루트에서 보호 검사기를 사용하지 않았다. 서명과 설치 바이트를 확인한 manifest v2의 설치 경로에서 기존 D3 검사기를 연결했다. npm 검사·단일 설치·업데이트와 npm 프로젝트 설치·CI가 같은 구성을 사용하고, `doctor`에서 적재 이미지 신원을 확인한다. S04 전체 qualification과 수용은 OPEN이다. 기존 초안 PR #39의 새 후보 검증, 정확한 Required 성공, protected `main` 리뷰 병합과 보호 태그가 정식 서명 후보의 선행 조건이다. [연결 확인 및 실제 검증 입력](./evidence/recovery-20261115/s04-scope-tool-review.txt)
 
+- **S04 보호 PR 최초 Required 실행 중**. 동일 tree로 정본 Quick·문서, PyTorch 4개 resolver replay와 Go 공개 획득·SumDB·검역·검증 캐시를 통과했다. `main`의 Strict 조건을 충족하도록 `ef5ef0e`를 부모로 연결한 `83142d3`으로 PR #39의 head를 맞췄다. 새 `46231155363` attempt 1에 의해 최초 `46230874976`은 자동 취소됐다. 실패 재시도 0회. 15:14:44 KST에 해당 실행을 처음 정시 조회한다. `Required`, `license/cla`와 리뷰가 보호 병합의 선행 상태다. [PR](https://github.com/rahoney/heliopause/pull/39) · [현재 CI](https://github.com/rahoney/heliopause/actions/runs/46231155363)
+
+- **S04 보호 PR 최초 Quick 실패 · C01 잠금 교정 검증 중**. CI494 첫 오류는 `TestStorageParallelCommandsCannotOverbookRetention`의 성공 0건이다. CI486 성공본과 동일한 저장 원장에서 게시 직후의 일시적인 잠금 경합이 첫 요청의 확정을 막고, 다음 요청은 기존 예약으로 인해 quota를 넘는 순서를 로컬에서 재현했다. 기존 quota·시험 기대값·강제 소유권 검증을 사용하고 잠금 획득만 제한적으로 대기한다. Required와 CLA가 보호 병합의 선행 조건이다. [실행](https://github.com/rahoney/heliopause/actions/runs/46231155363)
+
+- **C01 잠금 교정 로컬 통과**. 게시 후 확정의 경합에서 이전 `EWOULDBLOCK`을 재현하고, 교정 후 호출 기한·정상 확정·변경 없는 quota 거부를 확인했다. 기존 동시 시험 600회와 인접 패키지 race, 정본 Quick·문서 검사가 PASS다. 최초 CI494의 Linux 8개·Apple Silicon·PyTorch CPU와 Go 41모듈은 PASS이며 Quick과 Required는 실패다. 교정 후보의 Required 재검증과 별도 `license/cla` 서명이 남았다. [최초 오류](https://github.com/rahoney/heliopause/actions/runs/46231155363/job/141247176673)
+
 ## 1. 현재 상태
 
 ```text

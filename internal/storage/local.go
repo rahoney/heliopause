@@ -258,10 +258,13 @@ func (s *Local) locked(ctx context.Context, work func() error) (resultErr error)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := syscall.Flock(int(s.journal.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockJournal(ctx, int(s.journal.Fd())); err != nil {
 		return fmt.Errorf("storage journal is busy or unavailable: %w", err)
 	}
 	defer func() { resultErr = errors.Join(resultErr, syscall.Flock(int(s.journal.Fd()), syscall.LOCK_UN)) }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	current, err := os.Lstat(s.path)
 	if err != nil || !ownedDirectory(current) || !os.SameFile(current, s.rootInfo) {
 		return errors.New("storage root changed")
@@ -286,6 +289,30 @@ func (s *Local) locked(ctx context.Context, work func() error) (resultErr error)
 		return err
 	}
 	return work()
+}
+
+func lockJournal(ctx context.Context, fd int) error {
+	err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+	if !errors.Is(err, syscall.EWOULDBLOCK) {
+		return err
+	}
+	// A publisher may need the lock again after a competing request reads its reservation.
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for errors.Is(err, syscall.EWOULDBLOCK) {
+		select {
+		case <-wait.Done():
+			return wait.Err()
+		case <-ticker.C:
+		}
+		if err := wait.Err(); err != nil {
+			return err
+		}
+		err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	return err
 }
 
 func (s *Local) refresh() error {

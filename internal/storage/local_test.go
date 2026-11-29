@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rahoney/heliopause/internal/application"
 	artifactnpm "github.com/rahoney/heliopause/internal/artifact/npm"
@@ -263,6 +264,44 @@ func TestStorageParallelCommandsCannotOverbookRetention(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStorageCommitRespectsDeadlineWhileJournalIsHeld(t *testing.T) {
+	ctx := context.Background()
+	path := storageTestRoot(t)
+	policy := storageFixturePolicy(t, 1)
+	owner, err := openTestStorage(ctx, path, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	contender, err := openTestStorage(ctx, path, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer contender.Close()
+	lease, request := reserveFixture(t, owner)
+	defer lease.Close()
+	if err := os.WriteFile(filepath.Join(path, "evidence", request.Temporary, "record.json"), []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.evidence.Rename(request.Temporary, request.Target); err != nil {
+		t.Fatal(err)
+	}
+	err = contender.withLock(ctx, func() error {
+		wait, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+		defer cancel()
+		return lease.Commit(wait)
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("commit under contention returned %v, want context deadline", err)
+	}
+	if err := lease.Commit(ctx); err != nil {
+		t.Fatalf("published resource could not be committed after the lock was released: %v", err)
+	}
+	if _, _, err := writeFixtureEvidence(t, contender); err == nil || !strings.Contains(err.Error(), "retention quota is full") {
+		t.Fatalf("second writer did not observe the retained reservation: %v", err)
 	}
 }
 
