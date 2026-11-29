@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/rahoney/heliopause/internal/hosttool"
+	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
 
 var _ sourceScannerRunner = (*hosttool.Executor)(nil)
@@ -68,6 +69,9 @@ func (f *scannerFixture) Output(_ context.Context, name string, args ...string) 
 	f.order = append(f.order, args[0])
 	switch args[0] {
 	case "image":
+		if args[len(args)-1] != f.scanner.config {
+			f.t.Fatalf("image inspection did not target the pinned config: %v", args)
+		}
 		layer := f.scanner.layer
 		if f.wrongLayer {
 			layer = f.scanner.config
@@ -164,6 +168,22 @@ func (f *scannerFixture) Next(context.Context) (TraceRecord, error) {
 }
 
 func (f *scannerFixture) Fail(error) { f.order = append(f.order, "fail-observation") }
+
+func TestCheckSourceScannerImageUsesExactReleaseIdentity(t *testing.T) {
+	f := newScannerFixture(t)
+	f.scanner.config = "sha256:" + runtimeidentity.SourceScannerConfigSHA256
+	f.scanner.layer = "sha256:" + runtimeidentity.SourceScannerLayerSHA256
+	if err := CheckSourceScannerImage(context.Background(), f); err != nil {
+		t.Fatal(err)
+	}
+	f.wrongLayer = true
+	if err := CheckSourceScannerImage(context.Background(), f); err == nil {
+		t.Fatal("a different root filesystem passed scanner readiness")
+	}
+	if !slices.Equal(f.order, []string{"image", "image"}) {
+		t.Fatalf("readiness used commands beyond image inspection: %v", f.order)
+	}
+}
 
 func TestProtectedSourceScannerReturnsReportAfterExactCleanup(t *testing.T) {
 	f := newScannerFixture(t)

@@ -32,10 +32,14 @@ Directory와 모든 parent는 Root 보호·no symlink이며 입력 파일은 reg
 
 | 위치 | 소유권·mode | 내용 |
 | --- | --- | --- |
-| `/var/lib/heliopause/install-staging/bootstrap` | Root0:0,0700 | exact native4+metadata3만 |
+| `/var/lib/heliopause/install-staging/bootstrap` | Root0:0,0700 | 해당 manifest가 선택한 파일과 metadata |
 | 위 native4 | Root0:0,0500 | `helox-linux-amd64`, `haa_gvisor_observer-linux-amd64`, `haa-network-policy-helper-linux-amd64`, `haa-release-installer-linux-amd64` |
 | 위 metadata3 | Root0:0,0600 | `helox-release-manifest.json`, `helox-release-sbom.cdx.json`, `helox-runtime-images.json` |
 | `/var/lib/heliopause/proofs/<manifest-sha256>/<proof-sha256>.json` | Root0:0,0444 | 검증한 provenance bundle; public parent0755 |
+
+표의 native4와 metadata3은 기존 최초 검증 입력이다. manifest v2 준비 시에는 해당
+release의 전체 선택 파일과 같은 source의 provenance가 필요하다. 스캐너 OCI와 NOTICE는
+Root 보호 준비 경로에 `0600`, 설치된 버전 디렉터리에 `0444`로 보관한다.
 
 Native runtime은 기존 고정 Docker/runsc·companion manifest·pod-init·image digest 설정을
 사용한다. 자동 runtime 설치나 lock 변경은 제공하지 않는다. 실제 ordinary 계정의 Docker
@@ -80,6 +84,17 @@ intent/manifest의 중단 재시도만 가능하고 foreign state는 보존한�
 images를 준비한다. 최초 파일 준비는 `/usr/libexec/heliopause`의 기존 설치를 거부하므로,
 그 아래의 gVisor bundle을 먼저 배치하지 않는다. Runtime 설치 뒤 파일 준비를 반복하지
 않고 다음 등록 단계로 진행한다. 기존 runtime lock과 설치 신원 검증을 그대로 따른다.
+
+서명된 manifest v2에는 `source-scanner-v3-linux-amd64.tar`가 포함된다. 관리자는
+`bootstrap-files`가 준비한 보호된 버전 디렉터리의 파일을 같은 Docker 엔진에 로드한다.
+
+```sh
+docker image load --input "/usr/lib/heliopause/versions/$version/source-scanner-v3-linux-amd64.tar"
+```
+
+`$version`은 독립 검증한 manifest의 버전이다. 등록 후 `doctor`의 `source-scanner-image`
+항목과 npm 명령은 고정 이미지 config와 rootfs digest를 확인한다. npm 설치·업데이트의
+필수 소스 검사에서 이미지가 없거나 신원이 다르면 설치를 진행할 수 없다.
 
 관리자는 exact unit의 daemon-reload/start와 실제 service identity/socket/cgroup를 확인한 뒤
 **설치된** `/usr/lib/heliopause/versions/V/haa-release-installer-linux-amd64 register`를 실행한다.

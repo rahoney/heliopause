@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
 
 const (
@@ -44,15 +45,14 @@ type sourceScanner struct {
 // NewProtectedSourceScanner binds a preverified image identity to an installed
 // Host executor and its shared observer. The release owner must verify the
 // signed supply and load its image before connecting this scanner to an inspector.
-func NewProtectedSourceScanner(executor sourceScannerRunner, supervisor *ObserverSupervisor, config, layer domain.ContentDigest) (func(context.Context, io.Reader) ([]byte, error), error) {
-	if executor == nil || supervisor == nil || supervisor.observer == nil || supervisor.helper == nil ||
-		config.String() == "" || layer.String() == "" {
+func NewProtectedSourceScanner(executor sourceScannerRunner, supervisor *ObserverSupervisor) (func(context.Context, io.Reader) ([]byte, error), error) {
+	if executor == nil || supervisor == nil || supervisor.observer == nil || supervisor.helper == nil {
 		return nil, errors.New("protected source scanner requires an exact supply and observer")
 	}
 	if key, owner := executor.DockerRecoveryLabel(); key == "" || owner == "" {
 		return nil, errors.New("protected source scanner requires D3 recovery")
 	}
-	scanner := &sourceScanner{executor, supervisor.observer, "sha256:" + config.String(), "sha256:" + layer.String()}
+	scanner := &sourceScanner{executor, supervisor.observer, "sha256:" + runtimeidentity.SourceScannerConfigSHA256, "sha256:" + runtimeidentity.SourceScannerLayerSHA256}
 	return scanner.run, nil
 }
 
@@ -70,7 +70,12 @@ func (c sourceScannerConfig) valid() bool {
 		slices.Equal(c.Env, []string{"LANG=C", "LC_ALL=C"})
 }
 
-func (s *sourceScanner) verifyImage(ctx context.Context) error {
+// CheckSourceScannerImage verifies the loaded, fixed release image without starting it.
+func CheckSourceScannerImage(ctx context.Context, runner CommandRunner) error {
+	return verifySourceScannerImage(ctx, runner, "sha256:"+runtimeidentity.SourceScannerConfigSHA256, "sha256:"+runtimeidentity.SourceScannerLayerSHA256)
+}
+
+func verifySourceScannerImage(ctx context.Context, runner CommandRunner, config, layer string) error {
 	var image struct {
 		ID           string `json:"Id"`
 		OS           string `json:"Os"`
@@ -81,10 +86,10 @@ func (s *sourceScanner) verifyImage(ctx context.Context) error {
 		}
 		Config sourceScannerConfig
 	}
-	data, err := s.runner.Output(ctx, "docker", "image", "inspect", "--format", "{{json .}}", s.config)
+	data, err := runner.Output(ctx, "docker", "image", "inspect", "--format", "{{json .}}", config)
 	if err != nil || len(data) > 32<<10 || json.Unmarshal(data, &image) != nil ||
-		image.ID != s.config || image.OS != "linux" || image.Architecture != "amd64" ||
-		image.RootFS.Type != "layers" || !slices.Equal(image.RootFS.Layers, []string{s.layer}) || !image.Config.valid() {
+		image.ID != config || image.OS != "linux" || image.Architecture != "amd64" ||
+		image.RootFS.Type != "layers" || !slices.Equal(image.RootFS.Layers, []string{layer}) || !image.Config.valid() {
 		return errors.New("protected source scanner image differs from the verified supply")
 	}
 	return nil
@@ -206,7 +211,7 @@ func (s *sourceScanner) run(ctx context.Context, input io.Reader) (report []byte
 	}
 	run, cancel := context.WithTimeout(ctx, sandboxWallTimeout)
 	defer cancel()
-	if err := s.verifyImage(run); err != nil {
+	if err := verifySourceScannerImage(run, s.runner, s.config, s.layer); err != nil {
 		return nil, err
 	}
 	session, err := domain.NewSandboxSessionID()

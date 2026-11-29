@@ -224,6 +224,8 @@ R8과 D5를 완료했다. 이 절의 이전 단계 기록은 당시 범위이며
 
 - **S04 Release Build 재현 빌드·배포 묶음 로컬 검증 완료**. 고정 Ubuntu 이미지·서명 저장소 스냅샷·Rust 입력으로 두 격리 경로에서 검토된 v3 이미지, NOTICE, 재링크 자료가 각각 바이트 단위로 일치했다. 기존 Release Build의 attestation 대상과 manifest·체크섬으로 세 자산을 연결했다. DEB·RPM과 임시 사용자 설치에는 이미지와 NOTICE가 포함된다. 배포용 재링크 자료는 릴리스 자산으로 제공하며 설치 payload에는 선택되지 않는다. 다음은 승인된 보호 릴리스의 서명 후보로 초기 준비·활성 이미지 등록과 설치 CLI의 실제 D3 npm 설치·업데이트를 검증하는 일이다. S04 전체 qualification과 수용은 OPEN이다. [재현 빌드와 묶음 검증](./evidence/recovery-20261115/s04-scope-tool-review.txt)
 
+- **S04 설치된 npm 명령의 검사 연결 교정 · 서명 후보 대기**. `8362250`의 릴리스 생산 경로는 검사기를 포함했으나 구성 루트에서 보호 검사기를 사용하지 않았다. 서명과 설치 바이트를 확인한 manifest v2의 설치 경로에서 기존 D3 검사기를 연결했다. npm 검사·단일 설치·업데이트와 npm 프로젝트 설치·CI가 같은 구성을 사용하고, `doctor`에서 적재 이미지 신원을 확인한다. S04 전체 qualification과 수용은 OPEN이다. 기존 초안 PR #39의 새 후보 검증, 정확한 Required 성공, protected `main` 리뷰 병합과 보호 태그가 정식 서명 후보의 선행 조건이다. [연결 확인 및 실제 검증 입력](./evidence/recovery-20261115/s04-scope-tool-review.txt)
+
 ## 1. 현재 상태
 
 ```text

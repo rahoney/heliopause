@@ -9,7 +9,7 @@ import (
 	artifactnpm "github.com/rahoney/heliopause/internal/artifact/npm"
 	"github.com/rahoney/heliopause/internal/cli"
 	"github.com/rahoney/heliopause/internal/evidence/local"
-	inspectionnpm "github.com/rahoney/heliopause/internal/inspection/npm"
+	"github.com/rahoney/heliopause/internal/hosttool"
 	"github.com/rahoney/heliopause/internal/sandbox"
 	"github.com/spf13/cobra"
 )
@@ -34,7 +34,7 @@ func (s npmProjectCLIService) ApplyNPM(ctx context.Context, request cli.NPMProje
 	return outcome, nil
 }
 
-func bindNPMProjectClient(command *cobra.Command, executor sandbox.TrustedExecutor, observer sandbox.TraceObserver) error {
+func bindNPMProjectClient(ctx context.Context, command *cobra.Command, executor *hosttool.Executor, supervisor *sandbox.ObserverSupervisor) error {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return err
@@ -49,7 +49,7 @@ func bindNPMProjectClient(command *cobra.Command, executor sandbox.TrustedExecut
 	if err != nil {
 		return err
 	}
-	static, err := inspectionnpm.NewInspector(intake)
+	static, err := newNPMArtifactInspector(ctx, intake, executor, supervisor)
 	if err != nil {
 		return err
 	}
@@ -57,6 +57,7 @@ func bindNPMProjectClient(command *cobra.Command, executor sandbox.TrustedExecut
 	if err != nil {
 		return err
 	}
+	observer := supervisor.Observer()
 	native, err := sandbox.NewLinuxNPMResolverWithExecutorAndPolicy(executor, observer, policy)
 	if err != nil {
 		return err

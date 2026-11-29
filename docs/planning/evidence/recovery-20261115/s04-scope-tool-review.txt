@@ -723,3 +723,41 @@ S04 Release Build 재현과 NOTICE·재링크 자료의 배포 연결
   logical bytes를 제거했다. 최초 총량은 첫 삭제 전 원장에 쓰지 못해 미확정이다.
   임시 경로, 열린 파일·mount, 새 Docker image·container 잔여는 모두 0이다.
   다음 서명 후보와 맞춰 볼 최종 NOTICE·재링크 자료 각 1벌과 작은 로그·재현 코드만 보존했다.
+
+S04 설치 CLI 진입점 대조와 보호 후보 준비
+  `8362250`의 공급·설치 테스트와 비교했다. 기존 정상 설치·업데이트를 보유한
+  9a9183e 및 역사적 npm qualification의 선정·검역·반입을 성공 기준으로 삼는다.
+  제품에는 `NewProtectedSourceScanner`와 `WithSourceContent`의 호출자가 없었고,
+  단일 npm 명령과 프로젝트 npm의 구성 루트가 각각 기존 정적 inspector를 생성했다.
+  Release v2의 OCI와 NOTICE 전달 성공만으로 필수 npm 검사나 설치를 검증할 수 없다.
+
+  기존 `AcquireRuntimeLease`가 확인한 manifest·provenance·설치 바이트를 사용한다.
+  scanner를 소유한 manifest v2에서만 고정 OCI 신원과 기존 D3 executor·관찰기를
+  npm inspector에 전달한다. 단일 inspect/install/update와 npm 프로젝트 install/ci가
+  이 구성을 사용한다. 레거시와 v1의 구성은 기존 호출을 유지한다. `doctor`는 같은
+  image config와 rootfs를 확인하며, npm에서 해당 이미지가 비어 있거나 교체되면
+  필수 소스 검사 결과가 완료될 수 없다. 관리자 적재 절차는 기존 Native bootstrap
+  문서에 연결했다. 최초 scanner 사용은 서명된 v2 clean bootstrap으로 검증한다.
+
+  서명된 후보에서는 기존 성공 입력 is-number 7.0.0을 새 단계에서 설치한다. 업데이트는
+  6.0.0과 `>=6.0.0 <8.0.0` 범위를 보유한 역사적 정상 입력을 재사용하여 7.0.0으로
+  전환하고 사용자 파일·범위를 유지해야 한다. 두 실행 각각에서 필수 `npm-source-content`
+  검사, 아티팩트 귀속, ALLOW 및 실제 반입, 정상 D3 종료와 리소스 회수를 대조한다.
+  누락 이미지 fixture는 실패 뒤 대상과 잔여 상태를 점검한다. 이 종단 시험은 아직 대기다.
+
+  GitHub의 기존 초안 PR #39는 origin의 9a9183e를 가리키고 base는 ef5ef0e의 main이다.
+  8362250의 로컬 merge preview는 후보 tree와 동일했다. 그 SHA의 PR 실행은 조회되지
+  않았다. 후보를 보호 PR의 Required, reviewer merge, exact main Required, 보호된 v*
+  태그 순으로 연결해야 Release Build의 정식 provenance를 얻을 수 있다. 이전에
+  승인된 v0.1.0처럼 GitHub Actions에서 서명된 후보를 검증하고 clean bootstrap으로
+  시험할 수 있다. 정식 공개 게시는 별도의 절차다.
+
+  첫 Go 시험에서 sandbox 패키지는 Unix socket의 bind/setsockopt 권한에 걸렸다.
+  독립 datagram bind에서도 같은 실패를 확인하고 일반 소켓 환경에서 동일한 패키지
+  시험을 9.844초에 통과했다. 영향받는 6 Go 패키지, vet, 고정 Staticcheck,
+  canonical foundation과 문서 검사, Darwin arm64 교차 빌드가 통과했다.
+  호스트 진단용 새 시험은 고정 config·rootfs를 읽는 조회만 허용하고 rootfs 교체를
+  거부했다. 여기까지는 로컬 호출 연결의 근거이며 실제 서명·D3 종단은 대기다.
+  C02에서 allocated 1,636,876,288B와 logical 1,549,273,990B를 회수했다.
+  열린 파일, mount, 임시 경로 잔여는 0이고 Docker 객체 생성은 0이다.
+  비공개 product-wire/에 최초 오류, 후속 검증, PR preflight와 정리 원장을 보존했다.

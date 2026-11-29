@@ -317,7 +317,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		}
 	}
 	if source == "npm" && cli.NPMProjectRequested(command) {
-		if err := bindNPMProjectClient(command, trustedExecutor, processObserver); err != nil {
+		if err := bindNPMProjectClient(ctx, command, trustedExecutor, observerSupervisor); err != nil {
 			return err
 		}
 		return command.ExecuteContext(ctx)
@@ -366,7 +366,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		if err != nil {
 			return err
 		}
-		staticInspection, err := inspectionnpm.NewInspector(filepath.Join(root, "intake"))
+		staticInspection, err := newNPMArtifactInspector(ctx, filepath.Join(root, "intake"), trustedExecutor, observerSupervisor)
 		if err != nil {
 			return err
 		}
