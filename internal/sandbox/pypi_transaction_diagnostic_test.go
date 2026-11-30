@@ -1,10 +1,13 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +17,60 @@ import (
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
+
+func TestPythonPhaseStartupRecordsFailedVolumeCheck(t *testing.T) {
+	var diagnostics bytes.Buffer
+	observer := &SharedObserver{diagnostic: &diagnostics}
+	tx := &pythonTransactionExecutor{
+		backend:  &PythonDynamicBackend{runner: &recordingRunner{}},
+		observer: observer,
+	}
+	phase, err := tx.startPhase(context.Background(), phaseObservation, 2)
+	if phase != nil || err == nil || err.Error() != "python transaction volume is unavailable" {
+		t.Fatalf("failed setup changed outcome: %+v %v", phase, err)
+	}
+	tx.writePhaseSetupFailure()
+	if !strings.Contains(diagnostics.String(), "phase=observation ordinal=2 stage=volume_verify reason=COMMAND_ERROR") {
+		t.Fatalf("missing setup diagnostic: %q", diagnostics.String())
+	}
+}
+
+func TestBoundaryReadinessKeepsAuthorityCause(t *testing.T) {
+	ctx := context.Background()
+	secret := "private command output"
+	runner := &recordingRunner{errors: []error{errors.Join(errObserverAuthorityAmbiguous, errors.New(secret))}}
+	err := awaitBoundaryHelper(ctx, runner, strings.Repeat("a", 64))
+	if err == nil || err.Error() != "sandbox boundary helper is unavailable" || pythonCommandErrorReason(err) != "OBSERVER_AUTHORITY_AMBIGUOUS" ||
+		errors.Is(err, errObserverAuthorityAmbiguous) {
+		t.Fatalf("readiness dropped the authority cause or exposed command output: %v", err)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("retried an ambiguous readiness operation: %d calls", len(runner.calls))
+	}
+}
+
+func TestPythonReadinessIdentifiesSharedMountFault(t *testing.T) {
+	var diagnostics bytes.Buffer
+	origin := strings.Repeat("a", 64)
+	starting := strings.Repeat("b", 64)
+	observer := &SharedObserver{
+		fault:      observerFault{reason: "STREAM_FAULT", site: "DROPPED_COUNT", stream: origin},
+		diagnostic: &diagnostics,
+	}
+	runner := &recordingRunner{}
+	stage, err := pythonPhaseReadinessFailure(context.Background(), runner, observer, starting, false, nil)
+	if stage != "mount_anchors" || err == nil || len(runner.calls) != 1 {
+		t.Fatalf("setup lost its first failure or continued past it: stage=%s cause=%v calls=%v", stage, err, runner.calls)
+	}
+	tx := &pythonTransactionExecutor{observer: observer}
+	tx.retainPhaseSetupFailure(phaseObservation, 2, stage, err)
+	tx.retainPhaseSetupFailure(phaseAnchor, 1, "transition_end", context.DeadlineExceeded)
+	tx.writePhaseSetupFailure()
+	want := "python_phase_setup_failure phase=observation ordinal=2 stage=mount_anchors reason=STREAM_FAULT fault_site=DROPPED_COUNT fault_stream=" + origin + "\n"
+	if got := diagnostics.String(); got != want {
+		t.Fatalf("setup diagnostic = %q, want %q", got, want)
+	}
+}
 
 type terminationDiagnosticClient struct {
 	lease ObservationResourceLease
@@ -50,6 +107,24 @@ func (c timedAccountingClient) Read(context.Context, string) (ObservationResourc
 	return c.lease, c.err
 }
 
+func TestPythonCPUSampleDoesNotUseTransportTimingForAuthorization(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		ledger, err := newObservationTransaction(testObservationPolicy(now), nil, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ledger.sampleCPU(100, now); err != nil {
+			t.Fatal(err)
+		}
+		client := terminationDiagnosticClient{lease: ObservationResourceLease{UsageUsec: 101, ReadTiming: ObservationResourceReadTiming{StartedUnixNS: -1, IdentityNS: -1, ResponseNS: 1 << 62, TotalNS: 1 << 62}}}
+		watch := observationCPUWatch{client: client, transaction: "transaction", ledger: ledger}
+		if err := watch.sampleAccountingLocked(context.Background(), false, false); err != nil || ledger.failed || ledger.usageUsec != 101 {
+			t.Fatal("diagnostic changed valid accounting", err)
+		}
+	})
+}
+
 func TestPythonCPUWatchLateTimingPreservesFirstFailure(t *testing.T) {
 	for _, test := range []struct {
 		name             string
@@ -70,7 +145,7 @@ func TestPythonCPUWatchLateTimingPreservesFirstFailure(t *testing.T) {
 				if err := ledger.sampleCPU(100, now); err != nil {
 					t.Fatal(err)
 				}
-				client := timedAccountingClient{terminationDiagnosticClient: terminationDiagnosticClient{lease: ObservationResourceLease{UsageUsec: 101}}, delay: test.read, readReturned: make(chan struct{})}
+				client := timedAccountingClient{terminationDiagnosticClient: terminationDiagnosticClient{lease: ObservationResourceLease{UsageUsec: 101, ReadTiming: ObservationResourceReadTiming{StartedUnixNS: 12345, ResponseNS: 589410876, TotalNS: 589500000}}}, delay: test.read, readReturned: make(chan struct{})}
 				watch := &observationCPUWatch{client: client, transaction: "transaction", ledger: ledger}
 				time.Sleep(test.beforeRead)
 				err = watch.sampleAccountingLocked(context.Background(), false, false)
@@ -81,6 +156,7 @@ func TestPythonCPUWatchLateTimingPreservesFirstFailure(t *testing.T) {
 					"failed_before=false", "poll_ns=1000000000",
 					fmt.Sprintf("read_ns=%d", test.read.Nanoseconds()),
 					"ledger_lock_ns=0",
+					"transport_started_unix_ns=12345", "response_ns=589410876", "transport_total_ns=589500000",
 					fmt.Sprintf("before_read_gap_ns=%d", test.beforeRead.Nanoseconds()),
 				} {
 					if !strings.Contains(err.Error(), operand) {
@@ -344,6 +420,40 @@ func TestPythonCleanupPreservesPrimaryIncompleteResult(t *testing.T) {
 			t.Fatalf("primary=%s result=%s err=%v", primary, code, err)
 		}
 	}
+	t.Run("unknown-descendants-and-termination-failure", func(t *testing.T) {
+		withAdmissionControl(t, func(listener *net.UnixConn, request admissionRequest) {
+			switch request.Op {
+			case "profile":
+				_, _ = listener.Write(profileACK(request))
+			case "processes":
+				body, _ := json.Marshal(map[string]string{"op": "ack", "ack_op": "processes", "status": "unknown", "container_id": request.ContainerID, "session_generation": request.Generation})
+				_, _ = listener.Write(body)
+			}
+		})
+		id := strings.Repeat("a", 64)
+		registerAdmissionSession(t, id)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		drainErr := awaitObservedProcessDrain(ctx, id)
+		if drainErr == nil {
+			t.Fatal("unknown descendants accepted")
+		}
+		helperErr := errors.New("independent unit termination failure")
+		policy := artifactpypi.ResourcePolicyFromContext(ctx)
+		tx := &pythonTransactionExecutor{profile: "pypi-wheel", policy: policy, transaction: session.String(), started: time.Now(), requestCtx: ctx,
+			lease: ObservationResourceLease{CgroupParent: "parent"}, resources: terminationDiagnosticClient{lease: ObservationResourceLease{CgroupParent: "parent"}, err: helperErr},
+			runtimes: map[string]*pythonPhaseRuntime{id: {id: id, phase: phaseObservation, registered: true, trace: terminationDiagnosticTrace{err: io.EOF}}}}
+		terminationErr := tx.terminatePhase(id)
+		if terminationErr == nil || !strings.Contains(terminationErr.Error(), "helper=RESOURCE_ERROR") {
+			t.Fatal("termination failure lost", terminationErr)
+		}
+		failed, first := pythonIncomplete(session, "M5_PYPI_DYNAMIC_OBSERVATION_INCOMPLETE")
+		actual, err := pythonCleanupFailure(session, failed, errors.Join(first, tx.diagnostic("unit-descendants", drainErr)), tx.diagnostic("unit-termination", terminationErr))
+		code, _ := actual.LimitationCode()
+		if actual.Status() != domain.SandboxIncomplete || code != "M5_PYPI_DYNAMIC_OBSERVATION_INCOMPLETE" || !errors.Is(err, drainErr) || !errors.Is(err, terminationErr) || !strings.Contains(err.Error(), "stage=unit-descendants") || !strings.Contains(err.Error(), "stage=unit-termination") {
+			t.Fatal("first descendant failure or independent cleanup failure lost", err)
+		}
+	})
 }
 
 func TestPythonResourceDiagnosticRedactsTransportPayload(t *testing.T) {
@@ -359,12 +469,30 @@ func TestPythonCommandDiagnosticOnlyFixedReasons(t *testing.T) {
 	}{
 		{context.DeadlineExceeded, "DEADLINE_EXCEEDED"},
 		{observerFault{reason: "LIFECYCLE_ERROR"}, "LIFECYCLE_ERROR"},
+		{observerFault{reason: "HELPER_CRASHED"}, "HELPER_CRASHED"},
+		{observerFault{reason: "HELPER_FAIL_STOP"}, "HELPER_FAIL_STOP"},
+		{observerFault{reason: "ATTRIBUTION_FAILURE"}, "ATTRIBUTION_FAILURE"},
 		{errors.New("credential secret"), "COMMAND_ERROR"},
 		{errors.New("/host/private"), "COMMAND_ERROR"},
 		{observerFault{reason: "SECRET"}, "COMMAND_ERROR"},
 	} {
 		if got := pythonCommandErrorReason(c.err); got != c.want {
 			t.Fatalf("got %s want %s", got, c.want)
+		}
+	}
+}
+
+func TestPythonProfileRegistrationRetainsLatchedObserverFault(t *testing.T) {
+	const container = "0123456789abcdef"
+	first := observerFault{reason: "STREAM_FAULT", site: "DROPPED_COUNT", stream: container}
+	observer := &SharedObserver{fault: first, closing: true}
+	budget := &observationTraceLedger{maxEvents: uint64(defaultTraceBudget.events), maxBytes: defaultTraceBudget.bytes}
+	_, wheelErr := observer.StartPythonClosureProfileWithBudget(context.Background(), container, "pypi-wheel", pythonClosureObservation, budget)
+	_, pipxErr := observer.StartPipxRuntimeProfileWithBudget(context.Background(), container, pythonClosureObservation, budget)
+	for _, err := range []error{wheelErr, pipxErr} {
+		var fault observerFault
+		if !errors.As(err, &fault) || fault.reason != first.reason || fault.site != first.site || fault.stream != first.stream {
+			t.Fatalf("profile registration lost the first observer error: %#v", err)
 		}
 	}
 }

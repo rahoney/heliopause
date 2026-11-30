@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/core/ports"
 )
 
 // SharedObserver receives only the helper's normalized records over a trusted
@@ -25,12 +27,14 @@ type SharedObserver struct {
 	streams    map[string]*sharedTraceReader
 	sessions   map[string]*observerSecuritySession
 	failStop   func(context.Context) error
+	helperDone <-chan struct{}
 	diagnostic io.Writer
 	sequence   uint64
 	fault      error
 	closing    bool
 	closeOnce  sync.Once
 	closeErr   error
+	teardowns  sync.WaitGroup
 	// teardownAfterPhase1, teardownBeforePhase2, and teardownAfterPhase2 are
 	// unexported test seams.
 	// Production leaves them nil. All run after SharedObserver.mu is released.
@@ -57,11 +61,47 @@ type observerMountExpectation struct {
 	NoDev      bool   `json:"nodev"`
 }
 
+const sourceContentObserverProfile = "s04-source-content"
+
 func observerExpectedTopology(profile string) ([]observerMountExpectation, bool) {
 	root := observerMountExpectation{"/", "oci-root", "/", "", true, false, false, false}
 	tmp := observerMountExpectation{"/tmp", "workspace", "/", "tmpfs", false, true, true, false}
 	runtime := observerMountExpectation{"/haa-runtime", "helper", "/", "tmpfs", false, false, true, false}
 	switch profile {
+	case sourceContentObserverProfile:
+		return []observerMountExpectation{root}, true
+	case pythonExecutionProfile:
+		return pythonClosureExpectedTopology("pypi-wheel", pythonClosureObservation)
+	case nodeExecutionProfile:
+		return nodeExecutionInputExpectedTopology(true)
+	case bunExecutionProfile:
+		return bunExecutionExpectedTopology()
+	case pipxObserverProfile:
+		data := observerMountExpectation{pipxRuntimeRoot, "workspace", "/", "9p", true, false, false, false}
+		return []observerMountExpectation{root, tmp, runtime, data}, true
+	case pipxNativeResolverProfile:
+		runtime.FSType, runtime.NoSUID = "9p", false
+		data := observerMountExpectation{pipxRuntimeRoot, "workspace", "/", "9p", true, false, false, false}
+		wheels := observerMountExpectation{pipxNativeWheels, "workspace", "/", "9p", true, false, false, false}
+		site := observerMountExpectation{pythonSitePath, "workspace", "/", "9p", false, false, false, false}
+		return []observerMountExpectation{root, tmp, runtime, data, wheels, site}, true
+	case bunProjectResolverProfile:
+		runtime.FSType, runtime.NoSUID = "9p", false
+		project := observerMountExpectation{bunProjectRoot, "workspace", "/tmp", "9p", false, false, false, false}
+		return []observerMountExpectation{root, tmp, project, runtime}, true
+	case bunResolverProfile:
+		runtime.FSType, runtime.NoSUID = "9p", false
+		return []observerMountExpectation{root, tmp, runtime}, true
+	case pnpmResolverProfile:
+		runtime.FSType, runtime.NoSUID = "9p", false
+		project := observerMountExpectation{pnpmProjectRoot, "workspace", "/tmp", "9p", false, false, false, false}
+		return []observerMountExpectation{root, tmp, project, runtime}, true
+	case uvResolverProfile:
+		// Named tmpfs is separately verified on the Host and exposed as 9p by
+		// the pinned runtime. Guest flags do not assert its Host tmpfs flags.
+		runtime.FSType, runtime.NoSUID = "9p", false
+		site := observerMountExpectation{"/haa-site", "workspace", "/", "9p", false, false, false, false}
+		return []observerMountExpectation{root, tmp, site, runtime}, true
 	case "npm-lifecycle", "go-module-resolver", "go-module-build", "cargo-resolver", "cargo-build":
 		return []observerMountExpectation{root, tmp, runtime}, true
 	case "pypi-wheel", "pypi-wheel-pytorch-cpu", "pypi-wheel-pytorch-cu126", "pypi-wheel-pytorch-cu130", "pypi-wheel-pytorch-cu132":
@@ -78,9 +118,12 @@ func observerExpectedTopology(profile string) ([]observerMountExpectation, bool)
 type pythonClosurePhase string
 
 const (
-	pythonClosurePreparation pythonClosurePhase = "PREPARATION"
-	pythonClosureAnchor      pythonClosurePhase = "ANCHOR"
-	pythonClosureObservation pythonClosurePhase = "OBSERVATION"
+	pythonClosurePreparation            pythonClosurePhase = "PREPARATION"
+	pythonClosureAnchor                 pythonClosurePhase = "ANCHOR"
+	pythonClosureObservation            pythonClosurePhase = "OBSERVATION"
+	pythonClosureEnvironmentPreparation pythonClosurePhase = "ENVIRONMENT_PREPARATION"
+	pythonClosureEnvironmentAnchor      pythonClosurePhase = "ENVIRONMENT_ANCHOR"
+	pythonClosureEnvironmentObservation pythonClosurePhase = "ENVIRONMENT_OBSERVATION"
 )
 
 // observationTraceLedger is shared by every phase of one observation
@@ -93,12 +136,11 @@ type observationTraceLedger struct {
 	bytes     uint64
 }
 
-// The Go build ledger aggregates preparation and compiler streams, including
-// counted workspace summaries. This does not increase physical collector limits.
-const maximumGoBuildLedgerEvents = 20000
+// Go preparation and compilation share one ledger, including counted summaries.
+const maximumGoBuildLedgerEvents = 40000
 
 func newObservationTraceLedger(profile string) (*observationTraceLedger, error) {
-	if !isPythonObserverProfile(profile) && profile != goBuildProfile && profile != cargoBuildProfile {
+	if !isPythonObserverProfile(profile) && profile != pipxObserverProfile && profile != goBuildProfile && profile != cargoBuildProfile && profile != "npm-lifecycle" && profile != "github-elf" && profile != "terraform-provider" {
 		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
 	}
 	budget := traceBudgetForProfile(profile)
@@ -107,6 +149,9 @@ func newObservationTraceLedger(profile string) (*observationTraceLedger, error) 
 	}
 
 	maxEvents := uint64(budget.events)
+	if profile == "npm-lifecycle" {
+		maxEvents = ports.NPMEnvironmentTraceEventLimit
+	}
 	if profile == goBuildProfile {
 		maxEvents = maximumGoBuildLedgerEvents
 	}
@@ -183,17 +228,38 @@ func pythonClosureExpectedTopology(profile string, phase pythonClosurePhase) ([]
 	if !ok {
 		return nil, false
 	}
-	readOnly := phase == pythonClosureAnchor || phase == pythonClosureObservation
-	if phase != pythonClosurePreparation && !readOnly {
+	var readOnly bool
+	switch phase {
+	case pythonClosurePreparation, pythonClosureEnvironmentPreparation:
+	case pythonClosureAnchor, pythonClosureObservation, pythonClosureEnvironmentAnchor, pythonClosureEnvironmentObservation:
+		readOnly = true
+	default:
 		return nil, false
 	}
-	for index := range base {
-		if base[index].Mountpoint == pythonSitePath {
-			base[index] = observerMountExpectation{pythonSitePath, "workspace", "/", "9p", readOnly, false, false, false}
-			return base, true
+	result := make([]observerMountExpectation, 0, len(base)+2)
+	site := false
+	for _, mount := range base {
+		if mount.Mountpoint == pythonSitePath {
+			site = true
+			if phase == pythonClosureEnvironmentAnchor {
+				continue
+			}
+			mount = observerMountExpectation{pythonSitePath, "workspace", "/", "9p", readOnly, false, false, false}
+		}
+		if mount.Mountpoint == environmentWorkspaceRoot && (phase == pythonClosureEnvironmentAnchor || phase == pythonClosureEnvironmentObservation) {
+			mount = observerMountExpectation{environmentWorkspaceRoot, "workspace", "/", "9p", phase == pythonClosureEnvironmentAnchor, true, true, false}
+		}
+		result = append(result, mount)
+	}
+	if !site {
+		return nil, false
+	}
+	if phase == pythonClosureEnvironmentPreparation {
+		for _, kind := range []inspectionEnvironment{minimalEnvironment, developmentEnvironment} {
+			result = append(result, observerMountExpectation{pythonEnvironmentPreparationPrefix + string(kind), "workspace", environmentWorkspaceRoot, "9p", false, false, false, false})
 		}
 	}
-	return nil, false
+	return result, true
 }
 
 func isPythonObserverProfile(profile string) bool {
@@ -253,6 +319,18 @@ const ObserverControlEndpoint = "/run/heliopause-observer/haa-control.sock"
 // exposing any test seam outside this package.
 var observerControlEndpoint = ObserverControlEndpoint
 
+func (d *FaultOutsideDiagnostic) UnmarshalJSON(payload []byte) error {
+	type compact FaultOutsideDiagnostic
+	var decoded compact
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return err
+	}
+	*d = FaultOutsideDiagnostic(decoded)
+	return nil
+}
+
 type helperRecord struct {
 	ContainerID          string                 `json:"container_id"`
 	Kind                 string                 `json:"kind"`
@@ -272,22 +350,25 @@ type helperRecord struct {
 }
 
 type observerFault struct {
-	reason, site string
-	imageLocator uint64
-	open         FaultOpenDiagnostic
-	budget       FaultBudgetDiagnostic
-	raw          FaultRawDiagnostic
-	ledger       FaultLedgerDiagnostic
+	reason, site     string
+	stream           string
+	imageLocator     uint64
+	firstOutsideOpen FaultOpenDiagnostic
+	open             FaultOpenDiagnostic
+	budget           FaultBudgetDiagnostic
+	raw              FaultRawDiagnostic
+	ledger           FaultLedgerDiagnostic
 }
 
-func (e observerFault) Error() string                           { return "observer stream is incomplete" }
-func (e observerFault) TraceFaultReason() string                { return e.reason }
-func (e observerFault) TraceFaultSite() string                  { return e.site }
-func (e observerFault) TraceFaultImageLocator() uint64          { return e.imageLocator }
-func (e observerFault) TraceFaultOpen() FaultOpenDiagnostic     { return e.open }
-func (e observerFault) TraceFaultBudget() FaultBudgetDiagnostic { return e.budget }
-func (e observerFault) TraceFaultRaw() FaultRawDiagnostic       { return e.raw }
-func (e observerFault) TraceFaultLedger() FaultLedgerDiagnostic { return e.ledger }
+func (e observerFault) Error() string                                   { return "observer stream is incomplete" }
+func (e observerFault) TraceFaultReason() string                        { return e.reason }
+func (e observerFault) TraceFaultSite() string                          { return e.site }
+func (e observerFault) TraceFaultImageLocator() uint64                  { return e.imageLocator }
+func (e observerFault) TraceFaultFirstOutsideOpen() FaultOpenDiagnostic { return e.firstOutsideOpen }
+func (e observerFault) TraceFaultOpen() FaultOpenDiagnostic             { return e.open }
+func (e observerFault) TraceFaultBudget() FaultBudgetDiagnostic         { return e.budget }
+func (e observerFault) TraceFaultRaw() FaultRawDiagnostic               { return e.raw }
+func (e observerFault) TraceFaultLedger() FaultLedgerDiagnostic         { return e.ledger }
 
 const maximumHelperRecordBytes = 1024
 
@@ -306,11 +387,11 @@ func decodeHelperRecord(payload []byte) (helperRecord, error) {
 
 func validRecordCount(record helperRecord) bool {
 	switch record.Kind {
-	case "container-start", "stream-end", "stream-fault", "trusted-control-network":
+	case "container-start", "stream-end", "stream-fault", "trusted-control-network", "trusted-bun-install-network":
 		return record.Count == nil
 	case "mount-anchors-ready":
 		return record.Count == nil
-	case "filesystem-workspace-access":
+	case "filesystem-workspace-access", "filesystem-workspace-create", "filesystem-workspace-write", "filesystem-workspace-rename", "filesystem-workspace-unlink", "filesystem-workspace-permission-operation", "filesystem-workspace-size-operation":
 		return record.Count != nil && *record.Count >= 1 && *record.Count <= domain.MaximumObservationSummaryCount
 	case "process-exec", "process-exec-expected", "process-exec-unexpected", "filesystem-outside-workspace", "network-attempt", "honeytoken-access":
 		return record.Count == nil || (*record.Count == 1)
@@ -329,6 +410,9 @@ func validAttribution(record helperRecord) bool {
 	case "trusted-control-network":
 		return validFixed(record.EventSource, "CONNECT", "SENDTO", "SENDMSG", "SENDMMSG") && validFixed(record.Family, "INET", "INET6") &&
 			record.ProcessRelation == "DIRECT_EXEC_SESSION" && validFixed(record.ProcessClass, "SHELL", "PYTHON", "PIP", "NODE", "NPM", "GO", "ARTIFACT", "OTHER") && record.ClassificationReason == "" && record.ParentRelation == ""
+	case "trusted-bun-install-network":
+		return validFixed(record.EventSource, "CONNECT", "SENDTO", "SENDMSG", "SENDMMSG") && validFixed(record.Family, "INET", "INET6") &&
+			record.ProcessRelation == "ARTIFACT_GROUP" && record.ProcessClass == "OTHER" && record.ClassificationReason == "" && record.ParentRelation == ""
 	case "process-exec-unexpected":
 		return record.EventSource == "SENTRY_EXEC" && record.Family == "" && record.ProcessRelation == "" &&
 			validFixed(record.ProcessClass, "SHELL", "PYTHON", "PIP", "NODE", "NPM", "GO", "ARTIFACT", "SLEEP", "MKDIR", "CAT", "CHMOD", "OTHER") &&
@@ -350,7 +434,7 @@ func validFixed(value string, allowed ...string) bool {
 
 func validObserverReason(reason string) bool {
 	switch reason {
-	case "EVENT_LIMIT", "BYTE_LIMIT", "READER_ERROR", "READER_TIMEOUT", "STREAM_FAULT", "ATTRIBUTION_FAILURE", "FINALIZATION_TIMEOUT", "UNKNOWN_EVENT_KIND", "CHANNEL_OVERFLOW", "CONTAINER_MISMATCH", "PROFILE_LOOKUP_FAILURE", "TOPOLOGY_INVALID", "TOPOLOGY_MISMATCH", "TOPOLOGY_MUTATION", "TOPOLOGY_NOT_READY", "SOCKET_AF_UNSPEC", "SOCKET_AF_NETLINK", "SOCKET_AF_PACKET", "SOCKET_OTHER_FAMILY", "CONNECT_ADDRESS_TOO_SHORT", "CONNECT_AF_UNSPEC", "CONNECT_AF_UNIX_INVALID_LENGTH", "CONNECT_AF_INET_INVALID_LENGTH", "CONNECT_AF_INET6_INVALID_LENGTH", "CONNECT_AF_NETLINK_INVALID_LENGTH", "CONNECT_AF_PACKET_INVALID_LENGTH", "CONNECT_UNKNOWN_FAMILY", "RAW_SYSCALL_INVALID", "FD_STATE_UNKNOWN", "FD_STATE_LIMIT", "EXEC_CORRELATION_INVALID", "PROCESS_PROVENANCE_UNKNOWN", "PROCESS_IDENTITY_REUSED", "CLONE_PROVENANCE_INVALID", "PROCESS_STATE_LIMIT", "CONTAINER_ROOT_INVALID", "CONTAINER_ROOT_DUPLICATE":
+	case "OBSERVATION_PROFILE_INCOMPLETE", "EVENT_LIMIT", "BYTE_LIMIT", "READER_ERROR", "READER_TIMEOUT", "STREAM_FAULT", "ATTRIBUTION_FAILURE", "FINALIZATION_TIMEOUT", "UNKNOWN_EVENT_KIND", "CHANNEL_OVERFLOW", "CONTAINER_MISMATCH", "PROFILE_LOOKUP_FAILURE", "TOPOLOGY_INVALID", "TOPOLOGY_MISMATCH", "TOPOLOGY_MUTATION", "TOPOLOGY_NOT_READY", "SOCKET_AF_UNSPEC", "SOCKET_AF_NETLINK", "SOCKET_AF_PACKET", "SOCKET_OTHER_FAMILY", "CONNECT_ADDRESS_TOO_SHORT", "CONNECT_AF_UNSPEC", "CONNECT_AF_UNIX_INVALID_LENGTH", "CONNECT_AF_INET_INVALID_LENGTH", "CONNECT_AF_INET6_INVALID_LENGTH", "CONNECT_AF_NETLINK_INVALID_LENGTH", "CONNECT_AF_PACKET_INVALID_LENGTH", "CONNECT_UNKNOWN_FAMILY", "RAW_SYSCALL_INVALID", "FD_STATE_UNKNOWN", "FD_STATE_LIMIT", "EXEC_CORRELATION_INVALID", "PROCESS_PROVENANCE_UNKNOWN", "PROCESS_IDENTITY_REUSED", "CLONE_PROVENANCE_INVALID", "PROCESS_STATE_LIMIT", "CONTAINER_ROOT_INVALID", "CONTAINER_ROOT_DUPLICATE":
 		return true
 	default:
 		return false
@@ -387,6 +471,10 @@ func newSharedObserver(endpoint string, removeStale bool) (*SharedObserver, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := os.Chmod(endpoint, 0o600); err != nil {
+		_ = listener.Close()
+		return nil, errors.New("protect observer output endpoint")
+	}
 	endpointID, err := os.Lstat(endpoint)
 	if err != nil {
 		_ = listener.Close()
@@ -413,12 +501,10 @@ func (o *SharedObserver) Fail(err error) {
 
 // setFailStop binds the observer to its owning supervisor's exact helper
 // process handle. It is configured only during trusted composition.
-func (o *SharedObserver) setFailStop(failStop func(context.Context) error) {
-	if o == nil || failStop == nil {
-		return
-	}
+func (o *SharedObserver) setFailStop(failStop func(context.Context) error, helperDone <-chan struct{}) {
 	o.mu.Lock()
 	o.failStop = failStop
+	o.helperDone = helperDone
 	o.mu.Unlock()
 }
 
@@ -442,20 +528,30 @@ func (o *SharedObserver) Close() error {
 		return nil
 	}
 	o.closeOnce.Do(func() {
+		o.beginClose()
 		o.mu.Lock()
-		o.closing = true
-		batch := o.beginTeardownLocked()
-		for _, reader := range o.streams {
-			closeSharedTraceReaderDone(reader)
-			batch.add(reader.session)
-		}
-		o.streams = make(map[string]*sharedTraceReader)
-		o.sessions = make(map[string]*observerSecuritySession)
+		batch := o.detachStreamsLocked()
 		o.mu.Unlock()
-		o.completeTeardown(batch)
 		o.closeErr = o.listener.Close()
+		o.completeTeardown(batch)
+		o.teardowns.Wait()
 	})
 	return o.closeErr
+}
+
+func (o *SharedObserver) beginClose() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.closing = true
+	if o.fault == nil && len(o.streams) != 0 {
+		o.fault = observerFault{reason: "LIFECYCLE_ERROR"}
+	}
+	for _, session := range o.sessions {
+		requestObserverSessionTeardown(session)
+	}
+	for _, reader := range o.streams {
+		closeSharedTraceReaderDone(reader)
+	}
 }
 
 func (o *SharedObserver) Start(_ context.Context, containerID string) (TraceReader, error) {
@@ -480,6 +576,45 @@ func (o *SharedObserver) Start(_ context.Context, containerID string) (TraceRead
 
 func (o *SharedObserver) StartProfile(ctx context.Context, containerID, profile string) (TraceReader, error) {
 	return o.startProfile(ctx, containerID, profile, nil)
+}
+
+// StartPNPMTargetLifecycleProfile admits only the fixed separately attested
+// project mount. Ordinary npm lifecycle callers retain their original topology.
+func (o *SharedObserver) StartPNPMTargetLifecycleProfile(ctx context.Context, containerID string) (TraceReader, error) {
+	topology, ok := pnpmTargetLifecycleExpectedTopology()
+	if !ok {
+		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
+	}
+	return o.startProfile(ctx, containerID, "npm-lifecycle", topology)
+}
+
+// StartBunTargetLifecycleProfile adds only the separately attested Bun project.
+func (o *SharedObserver) StartBunTargetLifecycleProfile(ctx context.Context, containerID string) (TraceReader, error) {
+	topology, ok := bunTargetLifecycleExpectedTopology()
+	if !ok {
+		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
+	}
+	return o.startProfile(ctx, containerID, "npm-lifecycle", topology)
+}
+
+// StartNPMProjectTargetLifecycleProfile adds only the separately attested
+// Node project workspace used by this complete npm inspection request.
+func (o *SharedObserver) StartNPMProjectTargetLifecycleProfile(ctx context.Context, containerID string) (TraceReader, error) {
+	topology, ok := nodeMaterializationExpectedTopology()
+	if !ok {
+		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
+	}
+	return o.startProfile(ctx, containerID, "npm-lifecycle", topology)
+}
+
+// StartBunRuntimeTargetLifecycleProfile uses the separately attested native
+// runtime volume. Ordinary Node-only Bun and PNPM sessions keep their topology.
+func (o *SharedObserver) StartBunRuntimeTargetLifecycleProfile(ctx context.Context, containerID string) (TraceReader, error) {
+	topology, ok := bunRuntimeTargetLifecycleExpectedTopology()
+	if !ok {
+		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
+	}
+	return o.startProfile(ctx, containerID, "npm-lifecycle", topology)
 }
 
 func (o *SharedObserver) StartGoBuildInputProfile(ctx context.Context, containerID string, readOnly bool, budget *observationTraceLedger) (TraceReader, error) {
@@ -513,10 +648,17 @@ func (o *SharedObserver) StartPythonClosureProfile(ctx context.Context, containe
 	return o.StartPythonClosureProfileWithBudget(ctx, containerID, profile, phase, nil)
 }
 
-func (o *SharedObserver) StartPythonClosureProfileWithBudget(ctx context.Context, containerID, profile string, phase pythonClosurePhase, budget *observationTraceLedger) (TraceReader, error) {
+func (o *SharedObserver) StartPythonClosureProfileWithBudget(ctx context.Context, containerID, profile string, phase pythonClosurePhase, budget *observationTraceLedger, supplies ...*responderSupply) (TraceReader, error) {
 	topology, ok := pythonClosureExpectedTopology(profile, phase)
-	if !ok {
+	if !ok || len(supplies) > 1 || len(supplies) == 1 && phase != pythonClosureEnvironmentObservation {
 		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
+	}
+	if len(supplies) == 1 {
+		var err error
+		topology, err = supplies[0].expectedTopology(topology)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return o.startProfileWithBudget(ctx, containerID, profile, topology, budget)
 }
@@ -530,9 +672,12 @@ func (o *SharedObserver) startProfileWithBudget(ctx context.Context, containerID
 		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
 	}
 	o.mu.Lock()
-	active := o.fault == nil && !o.closing
+	fault, closing, helperDone := o.fault, o.closing, o.helperDone
 	o.mu.Unlock()
-	if !active {
+	if fault != nil {
+		return nil, fault
+	}
+	if closing {
 		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
 	}
 	var session *observerSecuritySession
@@ -547,6 +692,7 @@ func (o *SharedObserver) startProfileWithBudget(ctx context.Context, containerID
 	}
 	session.mu.Lock()
 	session.failStop = o.failStopHelper
+	session.helperDone = helperDone
 	session.mu.Unlock()
 	budget := traceBudgetForProfile(profile)
 	shared := &sharedTraceReader{
@@ -609,7 +755,9 @@ func (o *SharedObserver) receive() {
 	for {
 		size, _, err := o.listener.ReadFromUnix(buffer)
 		if err != nil {
-			o.fail(errors.New("observer stream failed"))
+			if !errors.Is(err, net.ErrClosed) {
+				o.fail(errors.New("observer stream failed"))
+			}
 			return
 		}
 		record, err := decodeHelperRecord(buffer[:size])
@@ -618,11 +766,31 @@ func (o *SharedObserver) receive() {
 			return
 		}
 		o.mu.Lock()
+		if o.closing || o.fault != nil {
+			o.mu.Unlock()
+			return
+		}
 		reader := o.streams[record.ContainerID]
 		if reader == nil {
 			o.mu.Unlock()
 			o.fail(observerFault{reason: "ATTRIBUTION_FAILURE"})
 			return
+		}
+		if (record.Kind == "trusted-bun-install-network" && reader.profile != bunProjectResolverProfile) ||
+			(record.Kind == "trusted-control-network" && reader.profile == sourceContentObserverProfile) {
+			o.mu.Unlock()
+			o.fail(observerFault{reason: "ATTRIBUTION_FAILURE"})
+			return
+		}
+		if reader.profile == sourceContentObserverProfile &&
+			(record.Kind == "process-exec-expected" || record.Kind == "stream-end") {
+			select {
+			case <-reader.mountReady:
+			default:
+				o.mu.Unlock()
+				o.fail(observerFault{reason: "TOPOLOGY_INVALID"})
+				return
+			}
 		}
 		if reader.transactionBudget != nil {
 			if budgetErr := reader.transactionBudget.charge(record, uint64(size)); budgetErr != nil {
@@ -640,8 +808,14 @@ func (o *SharedObserver) receive() {
 			}
 			if o.fault == nil {
 				fault := observerFault{reason: reason, site: record.FaultSite, imageLocator: record.FaultImageLocator}
+				if record.FaultSite == "DROPPED_COUNT" {
+					fault.stream = record.ContainerID
+				}
 				if record.FaultOpen != nil {
 					fault.open = *record.FaultOpen
+				}
+				if record.FaultOpen != nil && record.FaultOpen.FirstOutside != nil {
+					fault.firstOutsideOpen = record.FaultOpen.FirstOutside.openDiagnostic()
 				}
 				if record.FaultBudget != nil {
 					fault.budget = *record.FaultBudget
@@ -651,14 +825,7 @@ func (o *SharedObserver) receive() {
 				}
 				o.fault = fault
 			}
-			batch := o.beginTeardownLocked(reader.session)
-			closeSharedTraceReaderDone(reader)
-			for _, remaining := range o.streams {
-				closeSharedTraceReaderDone(remaining)
-				batch.add(remaining.session)
-			}
-			o.streams = make(map[string]*sharedTraceReader)
-			o.sessions = make(map[string]*observerSecuritySession)
+			batch := o.detachStreamsLocked()
 			o.mu.Unlock()
 			o.completeTeardown(batch)
 			return
@@ -672,9 +839,10 @@ func (o *SharedObserver) receive() {
 			// concurrent closure phases (especially the persistent anchor)
 			// must retain their independent observer sessions.
 			batch := o.beginSingleTeardownLocked(reader.session)
+			o.trackTeardownLocked(batch)
 			closeSharedTraceReaderDone(reader)
 			o.mu.Unlock()
-			o.completeTeardown(batch)
+			go o.completeTeardown(batch)
 			continue
 		}
 		if record.Kind == "container-start" {
@@ -693,7 +861,7 @@ func (o *SharedObserver) receive() {
 			o.mu.Unlock()
 			continue
 		}
-		if record.Kind == "trusted-control-network" {
+		if record.Kind == "trusted-control-network" || record.Kind == "trusted-bun-install-network" {
 			if key := attributionKey(record); key != "" {
 				reader.attributionCounts[key]++
 			}
@@ -728,18 +896,48 @@ func (o *SharedObserver) fail(err error) {
 	if o.fault == nil {
 		o.fault = err
 	}
+	batch := o.detachStreamsLocked()
+	o.mu.Unlock()
+	o.completeTeardown(batch)
+}
+
+// rejectForHelperStop latches rejection before requesting process termination.
+// The caller can own a direct-exec lease, so this must not wait for teardown.
+func (o *SharedObserver) rejectForHelperStop(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.fault == nil {
+		o.fault = err
+	}
+	for _, session := range o.sessions {
+		session.mu.Lock()
+		requestObserverSessionTeardownLocked(session)
+		markObserverSessionPoisonedLocked(session)
+		session.mu.Unlock()
+	}
+	for _, reader := range o.streams {
+		closeSharedTraceReaderDone(reader)
+	}
+}
+
+func (o *SharedObserver) detachStreamsLocked() sharedObserverTeardownBatch {
 	batch := o.beginTeardownLocked()
 	for _, reader := range o.streams {
 		closeSharedTraceReaderDone(reader)
 		batch.add(reader.session)
 	}
-	for _, session := range o.sessions {
-		batch.add(session)
-	}
 	o.streams = make(map[string]*sharedTraceReader)
 	o.sessions = make(map[string]*observerSecuritySession)
-	o.mu.Unlock()
-	o.completeTeardown(batch)
+	o.trackTeardownLocked(batch)
+	return batch
+}
+
+// Register work before releasing mu. Close detaches the last sessions under
+// the same lock before waiting, and no later receive or registration can add work.
+func (o *SharedObserver) trackTeardownLocked(batch sharedObserverTeardownBatch) {
+	if len(batch.sessions) != 0 {
+		o.teardowns.Add(1)
+	}
 }
 
 type sharedObserverTeardownBatch struct {
@@ -752,15 +950,12 @@ type sharedObserverTeardownBatch struct {
 
 // beginTeardownLocked is Phase 1. SharedObserver.mu is held. It records
 // irreversible session intent but never waits for a lifecycle gate or peer.
-func (o *SharedObserver) beginTeardownLocked(initial ...*observerSecuritySession) sharedObserverTeardownBatch {
+func (o *SharedObserver) beginTeardownLocked() sharedObserverTeardownBatch {
 	batch := sharedObserverTeardownBatch{
 		seen:         make(map[*observerSecuritySession]struct{}),
 		afterPhase1:  o.teardownAfterPhase1,
 		beforePhase2: o.teardownBeforePhase2,
 		afterPhase2:  o.teardownAfterPhase2,
-	}
-	for _, session := range initial {
-		batch.add(session)
 	}
 	for _, session := range o.sessions {
 		batch.add(session)
@@ -798,6 +993,7 @@ func (o *SharedObserver) completeTeardown(batch sharedObserverTeardownBatch) {
 	if len(batch.sessions) == 0 {
 		return
 	}
+	defer o.teardowns.Done()
 	if batch.afterPhase1 != nil {
 		batch.afterPhase1()
 	}
@@ -880,6 +1076,8 @@ func attributionKey(record helperRecord) string {
 		return strings.Join([]string{"NETWORK", record.EventSource, record.Family, record.ProcessRelation, record.ProcessClass}, "/")
 	case "trusted-control-network":
 		return strings.Join([]string{"NETWORK", "TRUSTED_CONTROL", record.EventSource, record.Family, record.ProcessRelation, record.ProcessClass}, "/")
+	case "trusted-bun-install-network":
+		return strings.Join([]string{"NETWORK", "TRUSTED_BUN_INSTALL", record.EventSource, record.Family, record.ProcessRelation, record.ProcessClass}, "/")
 	case "process-exec-unexpected":
 		return strings.Join([]string{"PROCESS", record.EventSource, record.ProcessClass, record.ClassificationReason, record.ParentRelation}, "/")
 	default:
@@ -938,6 +1136,15 @@ func (r *sharedTraceReader) Next(ctx context.Context) (TraceRecord, error) {
 func validFaultSite(record helperRecord) bool {
 	if record.FaultRaw != nil {
 		r := record.FaultRaw
+		for _, operation := range []string{r.FDLastOperation, r.FDPreviousOperation} {
+			if operation != "" && !validFixed(operation, "SOCKET", "SOCKETPAIR", "CLOSE", "DUP", "FCNTL", "CLONE", "EXEC", "CLOSE_RANGE") {
+				return false
+			}
+		}
+		if (r.FDLastOperation == "" && (r.FDLastFamily != 0 || r.FDPreviousOperation != "")) ||
+			(r.FDPreviousOperation == "" && r.FDPreviousFamily != 0) {
+			return false
+		}
 		if (r.SocketpairObserved && r.SocketpairSource != "GUEST_RETURN_BUFFER") ||
 			(!r.SocketpairObserved && (r.SocketpairFDMatch || r.SocketpairDomain != 0 || r.SocketpairType != 0 || r.SocketpairSource != "")) {
 			return false
@@ -957,17 +1164,26 @@ func validFaultSite(record helperRecord) bool {
 		}
 	}
 	if record.FaultOpen != nil {
-		open := record.FaultOpen
-		if open.RustcArgc > 33 {
-			return false
+		opens := []*FaultOpenDiagnostic{record.FaultOpen}
+		if first := record.FaultOpen.FirstOutside; first != nil {
+			if record.Kind != "stream-fault" || record.Reason != "STREAM_FAULT" || record.FaultBudget != nil || record.FaultRaw != nil || first.PathLocator == 0 {
+				return false
+			}
+			compact := first.openDiagnostic()
+			opens = append(opens, &compact)
 		}
-		if record.Kind != "stream-fault" || !validFixed(record.FaultSite, "OPEN_RESULT_CLASSIFICATION_IMAGE", "OPEN_RESULT_CLASSIFICATION_PROC", "OPEN_RESULT_CLASSIFICATION_SYS", "OPEN_RESULT_CLASSIFICATION_OTHER", "OPEN_RESULT_CLASSIFICATION_PROCESS_NAME") ||
-			!validFixed(open.Image, "SHELL", "PYTHON", "PIP", "NODE", "NPM", "GO", "ARTIFACT", "SLEEP", "MKDIR", "CAT", "CHMOD", "OTHER") ||
-			(open.KernelImage != "" && !validFixed(open.KernelImage, "UNKNOWN", "BOUNDARY", "SETPRIV", "SHELL", "ENV", "NPM_CLI", "NODE", "CARGO", "TAR", "RUSTC", "GCC", "COLLECT2", "LLD_LAUNCHER", "RUST_LLD")) ||
-			!validFixed(open.Role, "CONTROL", "ARTIFACT", "UNKNOWN") || !validFixed(open.Provenance, "OCI_ROOT", "DIRECT_EXEC_ROOT", "CLONE_CHILD", "UNKNOWN") ||
-			!validFixed(open.Subject, "DEV_NULL", "PROC_SELF_AUXV", "PROC_SELF_MAPS", "PROC_SELF_STATM", "PROC_SELF_CGROUP", "PROC_SELF_MOUNTINFO", "VM_OVERCOMMIT_MEMORY", "THP_PAGE_SIZE", "CGROUP_CPU_QUOTA", "OCI_IMAGE", "OTHER") ||
-			!validFixed(open.Mount, "oci-root", "system", "workspace", "helper") {
-			return false
+		for _, open := range opens {
+			if open.RustcArgc > 33 {
+				return false
+			}
+			if record.Kind != "stream-fault" || !validFixed(record.FaultSite, "OPEN_RESULT_CLASSIFICATION_IMAGE", "OPEN_RESULT_CLASSIFICATION_PROC", "OPEN_RESULT_CLASSIFICATION_SYS", "OPEN_RESULT_CLASSIFICATION_OTHER", "OPEN_RESULT_CLASSIFICATION_PROCESS_NAME") ||
+				!validFixed(open.Image, "SHELL", "PYTHON", "PIP", "NODE", "NPM", "GO", "ARTIFACT", "SLEEP", "MKDIR", "CAT", "CHMOD", "OTHER") ||
+				(open.KernelImage != "" && !validFixed(open.KernelImage, "UNKNOWN", "BOUNDARY", "SETPRIV", "SHELL", "ENV", "NPM_CLI", "NODE", "CARGO", "TAR", "RUSTC", "GCC", "COLLECT2", "LLD_LAUNCHER", "RUST_LLD")) ||
+				!validFixed(open.Role, "CONTROL", "ARTIFACT", "UNKNOWN") || !validFixed(open.Provenance, "OCI_ROOT", "DIRECT_EXEC_ROOT", "CLONE_CHILD", "UNKNOWN") ||
+				!validFixed(open.Subject, "DEV_NULL", "PROC_SELF_AUXV", "PROC_SELF_MAPS", "PROC_SELF_STATM", "PROC_SELF_CGROUP", "PROC_SELF_COMM", "PROC_THREAD_COMM", "PROC_PARENT_COMM", "PROC_SELF_MOUNTINFO", "VM_OVERCOMMIT_MEMORY", "THP_PAGE_SIZE", "CGROUP_CPU_QUOTA", "OCI_IMAGE", "OTHER") ||
+				!validFixed(open.Mount, "oci-root", "system", "workspace", "helper") {
+				return false
+			}
 		}
 	}
 	if record.FaultImageLocator != 0 && (record.Kind != "stream-fault" || record.FaultSite != "OPEN_RESULT_CLASSIFICATION_IMAGE") {
@@ -980,7 +1196,7 @@ func validFaultSite(record helperRecord) bool {
 		return false
 	}
 	switch record.FaultSite {
-	case "NONE", "RECV_TRUNC", "RECV_SHORT", "PROFILE_LOOKUP", "EVENT_LIMIT", "HEADER_SIZE", "DROPPED_COUNT", "CONTAINER_START", "SENTRY_CLONE", "SENTRY_EXIT_NOTIFY_PARENT", "SENTRY_EXEC", "EXEC_SYSCALL", "OPEN", "OPEN_RESULT", "OPEN_RESULT_ENVELOPE", "OPEN_RESULT_CORRELATION", "OPEN_RESULT_FAILURE_FORMAT", "OPEN_RESULT_SUCCESS_FORMAT", "OPEN_RESULT_ANCHOR", "OPEN_RESULT_SHADOW", "OPEN_RESULT_CLASSIFICATION", "OPEN_RESULT_CLASSIFICATION_PROCESS_NAME", "OPEN_RESULT_CLASSIFICATION_PROC", "OPEN_RESULT_CLASSIFICATION_SYS", "OPEN_RESULT_CLASSIFICATION_IMAGE", "OPEN_RESULT_CLASSIFICATION_OTHER", "TOPOLOGY_SNAPSHOT", "TOPOLOGY_MUTATION", "CONNECT", "SOCKET", "RAW", "FD_TRACK", "UNKNOWN_MESSAGE", "RECV_ERROR", "UNSEALED_TOPOLOGY", "PENDING_SOCKETS", "PENDING_OPENS", "WORKSPACE_SEND":
+	case "FILESYSTEM_MUTATION", "NONE", "RECV_TRUNC", "RECV_SHORT", "PROFILE_LOOKUP", "EVENT_LIMIT", "HEADER_SIZE", "DROPPED_COUNT", "CONTAINER_START", "SENTRY_CLONE", "SENTRY_EXIT_NOTIFY_PARENT", "SENTRY_EXEC", "EXEC_SYSCALL", "OPEN", "OPEN_RESULT", "OPEN_RESULT_ENVELOPE", "OPEN_RESULT_CORRELATION", "OPEN_RESULT_FAILURE_FORMAT", "OPEN_RESULT_SUCCESS_FORMAT", "OPEN_RESULT_ANCHOR", "OPEN_RESULT_SHADOW", "OPEN_RESULT_CLASSIFICATION", "OPEN_RESULT_CLASSIFICATION_PROCESS_NAME", "OPEN_RESULT_CLASSIFICATION_PROC", "OPEN_RESULT_CLASSIFICATION_SYS", "OPEN_RESULT_CLASSIFICATION_IMAGE", "OPEN_RESULT_CLASSIFICATION_OTHER", "TOPOLOGY_SNAPSHOT", "TOPOLOGY_MUTATION", "CONNECT", "SOCKET", "RAW", "FD_TRACK", "UNKNOWN_MESSAGE", "RECV_ERROR", "UNSEALED_TOPOLOGY", "PENDING_SOCKETS", "PENDING_OPENS", "WORKSPACE_SEND":
 		return true
 	default:
 		return false
