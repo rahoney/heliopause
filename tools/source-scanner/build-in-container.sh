@@ -30,18 +30,7 @@ build_gid=$2
 snapshot=$3
 shift 3
 
-cat > /etc/apt/sources.list.d/ubuntu.sources <<APT
-Types: deb
-URIs: https://snapshot.ubuntu.com/ubuntu/$snapshot/
-Suites: noble noble-updates noble-security
-Components: main universe
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-APT
-# Snapshot metadata is intentionally historical. APT still verifies its signature.
-apt_snapshot=(-o Acquire::https::CaInfo=/runner-ca.crt -o Acquire::Check-Valid-Until=false)
-apt-get "${apt_snapshot[@]}" update
-DEBIAN_FRONTEND=noninteractive apt-get "${apt_snapshot[@]}" install --no-install-recommends -y \
-    ca-certificates curl jq python3 xz-utils "$@"
+/bin/bash /source/ubuntu-packages.sh "$snapshot" ca-certificates curl jq python3 xz-utils "$@"
 
 setpriv --reuid "$build_uid" --regid "$build_gid" --clear-groups \
     env HOME=/work /bin/bash /source/build-release.sh /work/build \

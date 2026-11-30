@@ -39,6 +39,7 @@ type sourceScanner struct {
 	runner   sourceScannerRunner
 	observer sourceScannerObserver
 	config   string
+	manifest string
 	layer    string
 }
 
@@ -52,7 +53,12 @@ func NewProtectedSourceScanner(executor sourceScannerRunner, supervisor *Observe
 	if key, owner := executor.DockerRecoveryLabel(); key == "" || owner == "" {
 		return nil, errors.New("protected source scanner requires D3 recovery")
 	}
-	scanner := &sourceScanner{executor, supervisor.observer, "sha256:" + runtimeidentity.SourceScannerConfigSHA256, "sha256:" + runtimeidentity.SourceScannerLayerSHA256}
+	scanner := &sourceScanner{
+		runner: executor, observer: supervisor.observer,
+		config:   "sha256:" + runtimeidentity.SourceScannerConfigSHA256,
+		manifest: "sha256:" + runtimeidentity.SourceScannerManifestSHA256,
+		layer:    "sha256:" + runtimeidentity.SourceScannerLayerSHA256,
+	}
 	return scanner.run, nil
 }
 
@@ -72,27 +78,38 @@ func (c sourceScannerConfig) valid() bool {
 
 // CheckSourceScannerImage verifies the loaded, fixed release image without starting it.
 func CheckSourceScannerImage(ctx context.Context, runner CommandRunner) error {
-	return verifySourceScannerImage(ctx, runner, "sha256:"+runtimeidentity.SourceScannerConfigSHA256, "sha256:"+runtimeidentity.SourceScannerLayerSHA256)
+	_, err := verifiedSourceScannerImage(ctx, runner, "sha256:"+runtimeidentity.SourceScannerConfigSHA256,
+		"sha256:"+runtimeidentity.SourceScannerManifestSHA256, "sha256:"+runtimeidentity.SourceScannerLayerSHA256)
+	return err
 }
 
-func verifySourceScannerImage(ctx context.Context, runner CommandRunner, config, layer string) error {
+func verifiedSourceScannerImage(ctx context.Context, runner CommandRunner, config, manifest, layer string) (string, error) {
 	var image struct {
 		ID           string `json:"Id"`
 		OS           string `json:"Os"`
 		Architecture string
+		Descriptor   struct{ Digest, MediaType string }
 		RootFS       struct {
 			Type   string
 			Layers []string
 		}
 		Config sourceScannerConfig
 	}
-	data, err := runner.Output(ctx, "docker", "image", "inspect", "--format", "{{json .}}", config)
-	if err != nil || len(data) > 32<<10 || json.Unmarshal(data, &image) != nil ||
-		image.ID != config || image.OS != "linux" || image.Architecture != "amd64" ||
-		image.RootFS.Type != "layers" || !slices.Equal(image.RootFS.Layers, []string{layer}) || !image.Config.valid() {
-		return errors.New("protected source scanner image differs from the verified supply")
+	id := config
+	data, err := runner.Output(ctx, "docker", "image", "inspect", "--format", "{{json .}}", id)
+	if err != nil {
+		id = manifest
+		data, err = runner.Output(ctx, "docker", "image", "inspect", "--format", "{{json .}}", id)
 	}
-	return nil
+	if err != nil || len(data) > 32<<10 || json.Unmarshal(data, &image) != nil ||
+		image.ID != id || image.OS != "linux" || image.Architecture != "amd64" ||
+		image.RootFS.Type != "layers" || !slices.Equal(image.RootFS.Layers, []string{layer}) || !image.Config.valid() {
+		return "", errors.New("protected source scanner image differs from the verified supply")
+	}
+	if id == manifest && (image.Descriptor.Digest != manifest || image.Descriptor.MediaType != "application/vnd.docker.distribution.manifest.v2+json") {
+		return "", errors.New("protected source scanner image manifest differs from the verified supply")
+	}
+	return id, nil
 }
 
 type sourceScannerContainer struct {
@@ -133,11 +150,11 @@ type sourceScannerContainer struct {
 	}
 }
 
-func (s *sourceScanner) inspect(ctx context.Context, id, session, key, owner string) (sourceScannerContainer, error) {
+func (s *sourceScanner) inspect(ctx context.Context, id, imageID, session, key, owner string) (sourceScannerContainer, error) {
 	var actual sourceScannerContainer
 	result, err := s.runner.Output(ctx, "docker", "inspect", "--format", "{{json .}}", id)
 	if err != nil || len(result) > 32<<10 || json.Unmarshal(result, &actual) != nil ||
-		actual.ID != id || actual.Name != "/haa-source-scanner-"+session || actual.Image != s.config ||
+		actual.ID != id || actual.Name != "/haa-source-scanner-"+session || actual.Image != imageID ||
 		actual.Config.Labels[key] != owner || actual.Config.Labels[sourceScannerOwner] != session {
 		return sourceScannerContainer{}, errors.New("protected source scanner container ownership is unproven")
 	}
@@ -180,7 +197,7 @@ func (s *sourceScanner) listContainers(ctx context.Context, session, id string) 
 	return ids, nil
 }
 
-func (s *sourceScanner) retire(ctx context.Context, session, key, owner, id string) error {
+func (s *sourceScanner) retire(ctx context.Context, session, key, owner, id, imageID string) error {
 	ids, err := s.listContainers(ctx, session, id)
 	if err != nil || len(ids) == 0 {
 		return err
@@ -189,7 +206,7 @@ func (s *sourceScanner) retire(ctx context.Context, session, key, owner, id stri
 		return errors.New("protected source scanner cleanup identity differs")
 	}
 	id = ids[0]
-	if _, err := s.inspect(ctx, id, session, key, owner); err != nil {
+	if _, err := s.inspect(ctx, id, imageID, session, key, owner); err != nil {
 		return err
 	}
 	if err := s.runner.RunDiscard(ctx, "docker", "rm", "--force", id); err != nil {
@@ -211,7 +228,8 @@ func (s *sourceScanner) run(ctx context.Context, input io.Reader) (report []byte
 	}
 	run, cancel := context.WithTimeout(ctx, sandboxWallTimeout)
 	defer cancel()
-	if err := verifySourceScannerImage(run, s.runner, s.config, s.layer); err != nil {
+	imageID, err := verifiedSourceScannerImage(run, s.runner, s.config, s.manifest, s.layer)
+	if err != nil {
 		return nil, err
 	}
 	session, err := domain.NewSandboxSessionID()
@@ -223,7 +241,7 @@ func (s *sourceScanner) run(ctx context.Context, input io.Reader) (report []byte
 	var startedTrace, endedTrace bool
 	defer func() {
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-		resultErr = errors.Join(resultErr, s.retire(cleanup, session.String(), key, owner, id), ctx.Err(), context.Cause(ctx))
+		resultErr = errors.Join(resultErr, s.retire(cleanup, session.String(), key, owner, id, imageID), ctx.Err(), context.Cause(ctx))
 		stop()
 		if startedTrace && !endedTrace {
 			s.observer.Fail(errors.New("protected source scanner observation did not finish"))
@@ -236,12 +254,12 @@ func (s *sourceScanner) run(ctx context.Context, input io.Reader) (report []byte
 		"--label", sourceScannerOwner+"="+session.String(), "--interactive",
 		"--runtime", gVisorRuntimeName, "--network", "none", "--read-only", "--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges", "--pids-limit", "32", "--memory", "256m", "--cpus", "1",
-		"--ulimit", "cpu=30:30", "--log-driver", "none", s.config)
+		"--ulimit", "cpu=30:30", "--log-driver", "none", imageID)
 	if err != nil || !exactObservationContainerID(strings.TrimSpace(string(rawID))) {
 		return nil, errors.New("protected source scanner container creation was unconfirmed")
 	}
 	id = strings.TrimSpace(string(rawID))
-	actual, err := s.inspect(run, id, session.String(), key, owner)
+	actual, err := s.inspect(run, id, imageID, session.String(), key, owner)
 	if err != nil || !actual.ready() {
 		return nil, errors.Join(errors.New("protected source scanner container settings differ"), err)
 	}
@@ -259,7 +277,7 @@ func (s *sourceScanner) run(ctx context.Context, input io.Reader) (report []byte
 	if limitation != "" || !endedTrace || len(diagnostic.KindCounts) != 1 || diagnostic.KindCounts["process-exec-expected"] != 1 {
 		return nil, errors.New("protected source scanner observation lacks an exact clean terminal")
 	}
-	terminal, err := s.inspect(run, id, session.String(), key, owner)
+	terminal, err := s.inspect(run, id, imageID, session.String(), key, owner)
 	if err != nil || terminal.State.Status != "exited" || terminal.State.Error != "" ||
 		terminal.State.ExitCode == nil || *terminal.State.ExitCode != 0 ||
 		terminal.State.OOMKilled == nil || *terminal.State.OOMKilled || run.Err() != nil {

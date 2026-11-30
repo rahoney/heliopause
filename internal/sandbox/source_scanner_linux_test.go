@@ -32,12 +32,16 @@ type scannerFixture struct {
 	exists  bool
 
 	noOwner, wrongLayer, interruptedCreate, cleanupUnknown, remains bool
+	containerd, wrongDescriptor, wrongContainerImage                bool
 	startErr, terminalErr                                           error
 }
 
 func newScannerFixture(t *testing.T) *scannerFixture {
 	f := &scannerFixture{t: t, events: []TraceRecord{{Kind: "process-exec-expected"}}}
-	f.scanner = sourceScanner{f, f, "sha256:" + strings.Repeat("a", 64), "sha256:" + strings.Repeat("b", 64)}
+	f.scanner = sourceScanner{
+		runner: f, observer: f, config: "sha256:" + strings.Repeat("a", 64),
+		manifest: "sha256:" + strings.Repeat("c", 64), layer: "sha256:" + strings.Repeat("b", 64),
+	}
 	const settings = `{
 		"State":{"Status":"created","ExitCode":0,"OOMKilled":false},
 		"Config":{"Entrypoint":["/haa-source-scanner"],"User":"1000:1000","WorkingDir":"/",
@@ -61,6 +65,13 @@ func (f *scannerFixture) DockerRecoveryLabel() (string, string) {
 	return fixtureScannerOwner, "held"
 }
 
+func (f *scannerFixture) imageID() string {
+	if f.containerd {
+		return f.scanner.manifest
+	}
+	return f.scanner.config
+}
+
 func (f *scannerFixture) Output(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.t.Helper()
 	if name != "docker" {
@@ -69,17 +80,25 @@ func (f *scannerFixture) Output(_ context.Context, name string, args ...string) 
 	f.order = append(f.order, args[0])
 	switch args[0] {
 	case "image":
-		if args[len(args)-1] != f.scanner.config {
-			f.t.Fatalf("image inspection did not target the pinned config: %v", args)
+		if f.containerd && args[len(args)-1] == f.scanner.config {
+			return nil, errors.New("config ID is not addressable")
+		}
+		if args[len(args)-1] != f.imageID() {
+			f.t.Fatalf("image inspection did not target a pinned ID: %v", args)
 		}
 		layer := f.scanner.layer
 		if f.wrongLayer {
 			layer = f.scanner.config
 		}
+		descriptor := f.scanner.manifest
+		if f.wrongDescriptor {
+			descriptor = f.scanner.config
+		}
 		return json.Marshal(map[string]any{
-			"Id": f.scanner.config, "Os": "linux", "Architecture": "amd64",
-			"RootFS": map[string]any{"Type": "layers", "Layers": []string{layer}},
-			"Config": f.actual.Config.sourceScannerConfig,
+			"Id": f.imageID(), "Os": "linux", "Architecture": "amd64",
+			"RootFS":     map[string]any{"Type": "layers", "Layers": []string{layer}},
+			"Descriptor": map[string]string{"digest": descriptor, "mediaType": "application/vnd.docker.distribution.manifest.v2+json"},
+			"Config":     f.actual.Config.sourceScannerConfig,
 		})
 	case "create":
 		f.name, f.exists = args[slices.Index(args, "--name")+1], true
@@ -89,8 +108,12 @@ func (f *scannerFixture) Output(_ context.Context, name string, args ...string) 
 				fixtureScannerOwner: "held", sourceScannerOwner: strings.TrimPrefix(f.name, "haa-source-scanner-"),
 			}
 		}
-		if args[len(args)-1] != f.scanner.config || !slices.Contains(args, "--interactive") || !slices.Contains(args, "--read-only") {
+		if args[len(args)-1] != f.imageID() || !slices.Contains(args, "--interactive") || !slices.Contains(args, "--read-only") {
 			f.t.Fatalf("create omits required settings: %v", args)
+		}
+		f.actual.Image = f.imageID()
+		if f.wrongContainerImage {
+			f.actual.Image = f.scanner.config
 		}
 		if f.interruptedCreate {
 			return nil, errors.New("create acknowledgement lost")
@@ -197,6 +220,26 @@ func TestProtectedSourceScannerReturnsReportAfterExactCleanup(t *testing.T) {
 	}
 }
 
+func TestProtectedSourceScannerUsesPinnedContainerdManifest(t *testing.T) {
+	f := newScannerFixture(t)
+	f.containerd = true
+	f.scanner.manifest = "sha256:" + runtimeidentity.SourceScannerManifestSHA256
+	f.scanner.config = "sha256:" + runtimeidentity.SourceScannerConfigSHA256
+	f.scanner.layer = "sha256:" + runtimeidentity.SourceScannerLayerSHA256
+	if err := CheckSourceScannerImage(context.Background(), f); err != nil {
+		t.Fatal(err)
+	}
+	f.order = nil
+	report, err := f.scanner.run(context.Background(), strings.NewReader("framed source input"))
+	if err != nil || string(report) != "scanner report" || f.exists {
+		t.Fatalf("report = %q, err = %v, container remains = %v", report, err, f.exists)
+	}
+	want := []string{"image", "image", "create", "inspect", "observe", "start", "inspect", "ps", "inspect", "rm", "ps"}
+	if !slices.Equal(f.order, want) {
+		t.Fatalf("execution order = %v, want %v", f.order, want)
+	}
+}
+
 func TestProtectedSourceScannerRejectsUnprovenReport(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -207,6 +250,9 @@ func TestProtectedSourceScannerRejectsUnprovenReport(t *testing.T) {
 	}{
 		{name: "no D3 owner", change: func(f *scannerFixture) { f.noOwner = true }},
 		{name: "wrong layer", change: func(f *scannerFixture) { f.wrongLayer = true }},
+		{name: "wrong containerd manifest", change: func(f *scannerFixture) { f.containerd, f.wrongDescriptor = true, true }},
+		{name: "wrong containerd layer", change: func(f *scannerFixture) { f.containerd, f.wrongLayer = true, true }},
+		{name: "containerd container with different image", change: func(f *scannerFixture) { f.containerd, f.wrongContainerImage = true, true }},
 		{name: "unowned container", change: func(f *scannerFixture) { f.actual.Config.Labels = map[string]string{} }},
 		{name: "writable root", change: func(f *scannerFixture) { f.actual.HostConfig.ReadonlyRootfs = false }, removed: true},
 		{name: "network enabled", change: func(f *scannerFixture) { f.actual.HostConfig.NetworkMode = "bridge" }, removed: true},
