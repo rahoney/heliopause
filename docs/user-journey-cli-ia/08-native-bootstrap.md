@@ -93,8 +93,9 @@ docker image load --input "/usr/lib/heliopause/versions/$version/source-scanner-
 ```
 
 `$version`은 독립 검증한 manifest의 버전이다. 등록 후 `doctor`의 `source-scanner-image`
-항목과 npm 명령은 고정 이미지 config와 rootfs digest를 확인한다. npm 설치·업데이트의
-필수 소스 검사에서 이미지가 없거나 신원이 다르면 설치를 진행할 수 없다.
+항목과 npm 명령은 Docker 저장 방식에 따라 고정 config ID 또는 같은 config와 layer에
+결합된 고정 manifest ID를 확인한다. 두 방식 모두 rootfs와 실행 설정을 대조한다. npm
+설치·업데이트의 필수 소스 검사에서 이미지가 없거나 신원이 다르면 설치를 진행할 수 없다.
 
 관리자는 exact unit의 daemon-reload/start와 실제 service identity/socket/cgroup를 확인한 뒤
 **설치된** `/usr/lib/heliopause/versions/V/haa-release-installer-linux-amd64 register`를 실행한다.
