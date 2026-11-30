@@ -6,10 +6,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -27,8 +29,8 @@ func TestObserverSupervisorOwnsOneReceiverHelperAndEndpoints(t *testing.T) {
 	if _, err := os.Lstat(paths.remote); err != nil {
 		t.Fatalf("remote endpoint missing: %v", err)
 	}
-	if _, err := os.Lstat(paths.output); err != nil {
-		t.Fatalf("output endpoint missing: %v", err)
+	if info, err := os.Lstat(paths.output); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("output endpoint missing or not owner-only: %v", err)
 	}
 	if err := supervisor.Close(); err != nil {
 		t.Fatal(err)
@@ -37,6 +39,30 @@ func TestObserverSupervisorOwnsOneReceiverHelperAndEndpoints(t *testing.T) {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("supervisor did not clean %q: %v", path, err)
 		}
+	}
+}
+
+func TestObserverSupervisorIgnoresInheritedUmask(t *testing.T) {
+	const variable = "HELOX_TEST_OBSERVER_UMASK"
+	if value := os.Getenv(variable); value != "" {
+		mask, err := strconv.ParseUint(value, 8, 9)
+		if err != nil {
+			t.Fatal(err)
+		}
+		syscall.Umask(int(mask))
+		TestObserverSupervisorOwnsOneReceiverHelperAndEndpoints(t)
+		return
+	}
+	for _, value := range []string{"000", "002", "022", "077"} {
+		t.Run(value, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestObserverSupervisorIgnoresInheritedUmask$")
+			command.Env = append(os.Environ(), variable+"="+value)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("umask %s: %v\n%s", value, err, output)
+			}
+		})
 	}
 }
 
@@ -113,6 +139,70 @@ func TestObserverSupervisorFailStopUsesOwnedProcessAndPoisonsAllSessions(t *test
 	if _, err := supervisor.Observer().Start(context.Background(), "0011223344556677"); err == nil {
 		t.Fatal("fail-stopped observer accepted a new stream")
 	}
+}
+
+func TestObserverSupervisorCloseWaitsForFailStopConfirmation(t *testing.T) {
+	paths := supervisorPaths(t)
+	launcher := &fakeObserverLauncher{}
+	entered, finish := make(chan struct{}), make(chan struct{})
+	var finishOnce sync.Once
+	allowExit := func() { finishOnce.Do(func() { close(finish) }) }
+	supervisor, err := newObserverSupervisor(context.Background(), func(ctx context.Context, remote, output string) (ObserverProcess, error) {
+		process, err := launcher.StartObserver(ctx, remote, output)
+		if err != nil {
+			return nil, err
+		}
+		return &delayedObserverStop{process, entered, finish}, nil
+	}, paths.remote, paths.output, paths.lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer supervisor.Close()
+	defer allowExit()
+	session := registerTeardownTestSession(t, "0123456789abcdef")
+	attachTeardownTestSession(t, supervisor.observer, session)
+	lease, err := acquireDirectExecLifecycle(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.release()
+	stopped := make(chan error, 1)
+	go func() { stopped <- supervisor.failStopHelper(context.Background()) }()
+	awaitTeardownTestSignal(t, entered, "helper stop request with a held direct-exec lease")
+	assertTeardownRequested(t, session)
+	closed := make(chan error, 1)
+	go func() { closed <- supervisor.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned before the helper exited: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	if _, err := os.Lstat(paths.lock); err != nil || !registeredExactObserverSession(session.containerID, session) {
+		t.Fatalf("failed to retain ownership until helper exit: %v", err)
+	}
+	allowExit()
+	if err := <-stopped; err != nil {
+		t.Fatalf("fail-stop after exact helper exit: %v", err)
+	}
+	lease.release()
+	if err := <-closed; err != nil || registeredExactObserverSession(session.containerID, session) {
+		t.Fatalf("Close did not finish the stopped session: %v", err)
+	}
+	if _, err := os.Lstat(paths.lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lock left after confirmed shutdown: %v", err)
+	}
+}
+
+type delayedObserverStop struct {
+	ObserverProcess
+	entered chan<- struct{}
+	finish  <-chan struct{}
+}
+
+func (p *delayedObserverStop) Stop(ctx context.Context) error {
+	close(p.entered)
+	<-p.finish
+	return p.ObserverProcess.Stop(ctx)
 }
 
 func TestObserverSupervisorStartupFailureReleasesKnownOwnership(t *testing.T) {

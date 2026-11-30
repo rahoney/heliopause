@@ -1,0 +1,101 @@
+//go:build linux
+
+package bootstrap
+
+import (
+	"context"
+	"io"
+
+	"github.com/rahoney/heliopause/internal/cli"
+	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/hosttool"
+	inspectionnpm "github.com/rahoney/heliopause/internal/inspection/npm"
+	"github.com/rahoney/heliopause/internal/releaseactivation"
+	"github.com/rahoney/heliopause/internal/releaseinstall"
+	"github.com/rahoney/heliopause/internal/runtimeidentity"
+	"github.com/rahoney/heliopause/internal/sandbox"
+)
+
+type commandRuntimeKey struct{}
+
+func commandRuntime(ctx context.Context) (context.Context, func() error, error) {
+	lease, err := releaseactivation.AcquireRuntimeLease(ctx)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if lease == nil {
+		return ctx, nil, nil
+	}
+	return context.WithValue(ctx, commandRuntimeKey{}, lease), lease.Close, nil
+}
+
+func newNPMArtifactInspector(ctx context.Context, intake string, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (*inspectionnpm.Inspector, error) {
+	inspector, err := inspectionnpm.NewInspector(intake)
+	if err != nil {
+		return nil, err
+	}
+	lease, _ := ctx.Value(commandRuntimeKey{}).(*releaseactivation.RuntimeLease)
+	if lease == nil {
+		return inspector, nil
+	}
+	installed, err := lease.Installed()
+	if err != nil {
+		return nil, err
+	}
+	if !installed.Manifest().HasSourceScanner() {
+		return inspector, nil
+	}
+	supply, err := domain.NewSHA256Digest(runtimeidentity.SourceScannerArchiveSHA256)
+	if err != nil {
+		return nil, err
+	}
+	scan, err := sandbox.NewProtectedSourceScanner(executor, observer)
+	if err != nil {
+		return nil, err
+	}
+	return inspector.WithSourceContent(scan, supply)
+}
+
+func installationAndHostChecks(ctx context.Context, root string) (checks []cli.DoctorCheck) {
+	lease, err := releaseactivation.AcquireRuntimeLease(ctx)
+	if err != nil {
+		return []cli.DoctorCheck{{Name: "release-installation", Detail: "SELF_UPDATE_PROTECTED_RUNTIME_UNAVAILABLE"}}
+	}
+	var withScanner bool
+	if lease != nil {
+		root = releaseinstall.SystemInstallRoot
+		defer func() {
+			if err := lease.Close(); err != nil {
+				checks = append(checks, cli.DoctorCheck{Name: "release-installation", Detail: "SELF_UPDATE_RUNTIME_LEASE_CLOSE_FAILED"})
+			}
+		}()
+		installed, err := lease.Installed()
+		if err != nil {
+			return []cli.DoctorCheck{{Name: "release-installation", Detail: "SELF_UPDATE_PROTECTED_RUNTIME_UNAVAILABLE"}}
+		}
+		withScanner = installed.Manifest().HasSourceScanner()
+	}
+	installation := releaseinstall.CheckInstallation(root)
+	return append([]cli.DoctorCheck{{Name: installation.Name, Healthy: installation.Healthy, Detail: installation.Detail}}, doctorHostChecks(ctx, withScanner)...)
+}
+
+// TryProtectedHealth handles only the fixed inherited-channel operation.
+// No user-selected command, target or privilege bypass is accepted.
+func TryProtectedHealth(ctx context.Context, args []string) (bool, error) {
+	if len(args) != 1 || args[0] != releaseactivation.ProtectedHealthArgument {
+		return false, nil
+	}
+	return true, releaseactivation.RunProtectedHealth(ctx, func(healthContext context.Context, full bool) error {
+		return checkProtectedCompatibilityHealth(healthContext, full, (doctorService{}).Diagnose, Run)
+	})
+}
+
+func checkProtectedCompatibilityHealth(ctx context.Context, full bool, diagnose func(context.Context) cli.DoctorReport, run func(context.Context, []string, io.Writer, io.Writer) error) error {
+	if !diagnose(ctx).Healthy {
+		return releaseactivation.ErrHealth
+	}
+	if !full {
+		return nil
+	}
+	return run(ctx, []string{"npm", "inspect", "is-number@7.0.0", "--output", "json"}, io.Discard, io.Discard)
+}

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
 
 const (
@@ -40,14 +42,15 @@ func manifestRecords(root, version, commit, workflow string) ([]releaseRecord, e
 	var value releaseManifest
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&value) != nil || decoder.Decode(&struct{}{}) != io.EOF || value.Schema != manifestSchema || value.Version != version || value.SourceCommit != commit || value.WorkflowRun != workflow {
+	if decoder.Decode(&value) != nil || decoder.Decode(&struct{}{}) != io.EOF || (value.Schema != manifestSchema && value.Schema != runtimeidentity.SourceScannerReleaseSchema) || value.Version != version || value.SourceCommit != commit || value.WorkflowRun != workflow {
 		return nil, errors.New("manifest does not bind the requested version/source/run")
 	}
 	digest, decodeErr := hex.DecodeString(value.RuntimeLock.SHA256)
 	if value.SBOM.Name != sbomFileName || value.RuntimeImages.Name != imageFileName || value.SBOM.Size <= 0 || value.RuntimeImages.Size <= 0 || decodeErr != nil || len(digest) != 32 || strings.ToLower(value.RuntimeLock.SHA256) != value.RuntimeLock.SHA256 || !commitID.MatchString(value.RuntimeLock.GVisorCommit) || value.RuntimeLock.GVisorRelease == "" {
 		return nil, errors.New("manifest metadata binding is invalid")
 	}
-	specs := assetSpecs()
+	withScanner := value.Schema == runtimeidentity.SourceScannerReleaseSchema
+	specs := assetSpecs(withScanner)
 	seen := map[string]bool{}
 	paths := make([]string, 0, len(value.Assets))
 	for _, asset := range value.Assets {
@@ -58,7 +61,7 @@ func manifestRecords(root, version, commit, workflow string) ([]releaseRecord, e
 		seen[asset.Name] = true
 		paths = append(paths, filepath.Join(root, asset.Name))
 	}
-	actual, _, err := collectAssets(paths)
+	actual, _, err := collectAssets(paths, withScanner)
 	if err != nil {
 		return nil, err
 	}

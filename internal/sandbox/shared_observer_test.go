@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rahoney/heliopause/internal/core/domain"
 )
 
 func registerTeardownTestSession(t *testing.T, containerID string) *observerSecuritySession {
@@ -365,6 +367,51 @@ func TestSharedObserverStreamTerminalTeardownIsTwoPhase(t *testing.T) {
 	}
 }
 
+func TestSharedObserverStreamEndLetsAnotherStreamAdvanceDuringTeardown(t *testing.T) {
+	observer, err := NewSharedObserver(observerEndpoint(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	session := registerTeardownTestSession(t, "0123456789abcdef")
+	ending := attachTeardownTestSession(t, observer, session)
+	owner, err := acquireDirectExecLifecycle(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.release()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	const siblingID = "fedcba9876543210"
+	sibling, err := observer.Start(ctx, siblingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTeardownRecord(t, observer.endpoint, helperRecord{ContainerID: session.containerID, Kind: "stream-end"})
+	awaitTeardownTestSignal(t, ending.done, "normal stream end")
+	if activeObserverSession(session.containerID) != nil {
+		t.Fatal("ended stream still admits new execution")
+	}
+	writeTeardownRecord(t, observer.endpoint, helperRecord{ContainerID: siblingID, Kind: "process-exec-expected"})
+	if record, err := sibling.Next(ctx); err != nil || record.Kind != "process-exec-expected" {
+		t.Fatalf("sibling stopped receiving while the first session was held: record=%v err=%v", record, err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- observer.Close() }()
+	if _, err := sibling.Next(ctx); err == nil || errors.Is(err, io.EOF) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close did not report the unfinished sibling as incomplete: %v", err)
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned before outstanding teardown: %v", err)
+	default:
+	}
+	owner.release()
+	if err := <-closed; err != nil || registeredExactObserverSession(session.containerID, session) {
+		t.Fatalf("Close did not finish the ended session: %v", err)
+	}
+}
+
 func TestSharedObserverCompletedProbeDoesNotRevokeAnchor(t *testing.T) {
 	observer, err := NewSharedObserver(observerEndpoint(t))
 	if err != nil {
@@ -509,7 +556,9 @@ func TestSharedObserverAttributesOneContainerAndClosesItsStream(t *testing.T) {
 	}
 	defer writer.Close()
 	var diagnostic bytes.Buffer
+	observer.mu.Lock()
 	observer.diagnostic = &diagnostic
+	observer.mu.Unlock()
 	for _, record := range []helperRecord{
 		{ContainerID: "0123456789abcdef", Kind: "container-start"},
 		{ContainerID: "0123456789abcdef", Kind: "network-attempt", EventSource: "SOCKET", Family: "INET", ProcessRelation: "DIRECT_EXEC_SESSION", ProcessClass: "PYTHON"},
@@ -530,6 +579,164 @@ func TestSharedObserverAttributesOneContainerAndClosesItsStream(t *testing.T) {
 	}
 	if got, want := diagnostic.String(), "observer_attribution sequence=1 profile=default counts=NETWORK/SOCKET/INET/DIRECT_EXEC_SESSION/PYTHON:1,NETWORK/TRUSTED_CONTROL/CONNECT/INET6/DIRECT_EXEC_SESSION/PYTHON:1\n"; got != want {
 		t.Fatalf("diagnostic = %q, want %q", got, want)
+	}
+}
+
+func TestSharedObserverBunInstallerNetworkRequiresBoundProfile(t *testing.T) {
+	for _, profile := range []string{bunProjectResolverProfile, "default", bunResolverProfile, pnpmResolverProfile, uvResolverProfile} {
+		t.Run(profile, func(t *testing.T) {
+			endpoint := observerEndpoint(t)
+			observer, err := NewSharedObserver(endpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer observer.Close()
+			const container = "0123456789abcdef"
+			reader, err := observer.Start(context.Background(), container)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var diagnostic bytes.Buffer
+			observer.mu.Lock()
+			observer.streams[container].profile = profile
+			observer.diagnostic = &diagnostic
+			observer.mu.Unlock()
+			writer, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: endpoint, Net: "unixgram"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			record := helperRecord{ContainerID: container, Kind: "trusted-bun-install-network", EventSource: "CONNECT", Family: "INET", ProcessRelation: "ARTIFACT_GROUP", ProcessClass: "OTHER"}
+			items := []helperRecord{record}
+			if profile == bunProjectResolverProfile {
+				items = append(items, helperRecord{ContainerID: container, Kind: "stream-end"})
+			}
+			for _, item := range items {
+				body, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := writer.Write(body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_, err = reader.Next(ctx)
+			if profile == bunProjectResolverProfile {
+				if err != io.EOF || !strings.Contains(diagnostic.String(), "NETWORK/TRUSTED_BUN_INSTALL/CONNECT/INET/ARTIFACT_GROUP/OTHER:1") {
+					t.Fatal("native attribution was not consumed by its exact profile", err, diagnostic.String())
+				}
+			} else {
+				var fault observerFault
+				if !errors.As(err, &fault) || fault.reason != "ATTRIBUTION_FAILURE" {
+					t.Fatal("foreign profile accepted native network", err)
+				}
+			}
+		})
+	}
+}
+
+func TestDecodeBunInstallerNetworkPreservesControlBoundary(t *testing.T) {
+	base := helperRecord{ContainerID: "0123456789abcdef", Kind: "trusted-bun-install-network", EventSource: "CONNECT", Family: "INET", ProcessRelation: "ARTIFACT_GROUP", ProcessClass: "OTHER"}
+	for _, scenario := range []string{"normal", "control-kind", "socket", "packet", "direct-root", "class", "count", "reason", "parent"} {
+		record := base
+		switch scenario {
+		case "control-kind":
+			record.Kind = "trusted-control-network"
+		case "socket":
+			record.EventSource = "SOCKET"
+		case "packet":
+			record.Family = "PACKET"
+		case "direct-root":
+			record.ProcessRelation = "DIRECT_EXEC_SESSION"
+		case "class":
+			record.ProcessClass = "PYTHON"
+		case "count":
+			count := uint64(1)
+			record.Count = &count
+		case "reason":
+			record.ClassificationReason = "OTHER"
+		case "parent":
+			record.ParentRelation = "ARTIFACT_GROUP"
+		}
+		body, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = decodeHelperRecord(body)
+		if (err == nil) != (scenario == "normal") {
+			t.Fatalf("%s: decoder result=%v", scenario, err)
+		}
+	}
+}
+
+func TestSharedObserverSourceScannerRequiresSealedMountAndNoNetwork(t *testing.T) {
+	const container = "0123456789abcdef"
+	for _, tc := range []struct {
+		name  string
+		items []helperRecord
+		fault string
+	}{
+		{
+			name:  "sealed execution and terminal",
+			items: []helperRecord{{Kind: "mount-anchors-ready"}, {Kind: "process-exec-expected"}, {Kind: "stream-end"}},
+		},
+		{name: "exec before mount", items: []helperRecord{{Kind: "process-exec-expected"}}, fault: "TOPOLOGY_INVALID"},
+		{name: "end before mount", items: []helperRecord{{Kind: "stream-end"}}, fault: "TOPOLOGY_INVALID"},
+		{
+			name: "trusted control traffic is forbidden",
+			items: []helperRecord{{Kind: "trusted-control-network", EventSource: "CONNECT", Family: "INET6",
+				ProcessRelation: "DIRECT_EXEC_SESSION", ProcessClass: "PYTHON"}},
+			fault: "ATTRIBUTION_FAILURE",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := observerEndpoint(t)
+			observer, err := NewSharedObserver(endpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = observer.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			reader, err := observer.Start(ctx, container)
+			if err != nil {
+				t.Fatal(err)
+			}
+			observer.mu.Lock()
+			observer.streams[container].profile = sourceContentObserverProfile
+			observer.mu.Unlock()
+			writer, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: endpoint, Net: "unixgram"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			for _, item := range tc.items {
+				item.ContainerID = container
+				body, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := writer.Write(body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			record, err := reader.Next(ctx)
+			if tc.fault != "" {
+				var actual observerFault
+				if !errors.As(err, &actual) || actual.reason != tc.fault {
+					t.Fatalf("observer fault = %v, want %s", err, tc.fault)
+				}
+				return
+			}
+			if err != nil || record.Kind != "process-exec-expected" {
+				t.Fatalf("sealed execution = %v, %v", record, err)
+			}
+			if _, err := reader.Next(ctx); !errors.Is(err, io.EOF) {
+				t.Fatalf("observer terminal = %v", err)
+			}
+		})
 	}
 }
 
@@ -610,7 +817,9 @@ func TestSharedObserverFlushesAttributionOnStreamFault(t *testing.T) {
 	}
 	defer writer.Close()
 	var diagnostic bytes.Buffer
+	observer.mu.Lock()
 	observer.diagnostic = &diagnostic
+	observer.mu.Unlock()
 	for _, record := range []helperRecord{
 		{ContainerID: "0123456789abcdef", Kind: "container-start"},
 		{ContainerID: "0123456789abcdef", Kind: "process-exec-unexpected", EventSource: "SENTRY_EXEC", ProcessClass: "NODE", ClassificationReason: "CLASS_MISMATCH", ParentRelation: "TRACKED_GROUP"},
@@ -642,6 +851,37 @@ func TestSharedObserverFlushesAttributionOnStreamFault(t *testing.T) {
 	}
 	if strings.Count(got, "observer_attribution") != 1 {
 		t.Fatalf("attribution emitted %d times, want exactly 1", strings.Count(got, "observer_attribution"))
+	}
+}
+
+func TestSharedObserverRetainsDroppedStreamAcrossReaders(t *testing.T) {
+	endpoint := observerEndpoint(t)
+	observer, err := NewSharedObserver(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	source := strings.Repeat("a", 64)
+	sibling := strings.Repeat("b", 64)
+	sourceReader, err := observer.Start(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingReader, err := observer.Start(ctx, sibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTeardownRecord(t, endpoint, helperRecord{ContainerID: source, Kind: "stream-fault", Reason: "STREAM_FAULT", FaultSite: "DROPPED_COUNT"})
+
+	for _, reader := range []TraceReader{siblingReader, sourceReader} {
+		_, limitation, diagnostic := collectTraceDiagnostic(ctx, reader)
+		if limitation != "M3_DYNAMIC_OBSERVER_FAILED" || diagnostic.SessionComplete || diagnostic.FaultSite != "DROPPED_COUNT" ||
+			!strings.Contains(diagnostic.String(), "fault_stream="+source) {
+			t.Errorf("shared fault lost its source: %s %s", limitation, diagnostic.String())
+		}
 	}
 }
 
@@ -812,6 +1052,10 @@ func TestObserverExpectedTopologyIsProfileBoundedAndArtifactFree(t *testing.T) {
 	if _, ok := observerExpectedTopology("artifact-provided"); ok {
 		t.Fatal("untrusted profile supplied expected topology")
 	}
+	scanner, ok := observerExpectedTopology(sourceContentObserverProfile)
+	if encoded, encodedOK := encodeExpectedTopology(scanner); !ok || !encodedOK || encoded != "/|oci-root|/||1|0|0|0" {
+		t.Fatalf("source scanner topology differs from the protected observer contract: %q", encoded)
+	}
 	if _, ok := encodeExpectedTopology([]observerMountExpectation{{Mountpoint: "/tmp/../work", Class: "workspace", Parent: "/", FSType: "tmpfs"}}); ok {
 		t.Fatal("non-normalized mountpoint was encoded")
 	}
@@ -930,4 +1174,88 @@ func observerEndpoint(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(directory) })
 	return filepath.Join(directory, "o.sock")
+}
+
+func TestFilesystemMutationRecordsAreBoundedNeutralFacts(t *testing.T) {
+	kinds := []string{"filesystem-workspace-create", "filesystem-workspace-write", "filesystem-workspace-rename", "filesystem-workspace-unlink", "filesystem-workspace-permission-operation", "filesystem-workspace-size-operation"}
+	var records []TraceRecord
+	for _, kind := range kinds {
+		t.Run(kind, func(t *testing.T) {
+			for _, count := range []uint64{1, domain.MaximumObservationSummaryCount} {
+				payload, err := json.Marshal(helperRecord{ContainerID: "0123456789abcdef", Kind: kind, Count: &count})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := decodeHelperRecord(payload); err != nil {
+					t.Fatalf("bounded fact rejected: %v", err)
+				}
+			}
+			for _, count := range []*uint64{nil, new(uint64)} {
+				payload, _ := json.Marshal(helperRecord{ContainerID: "0123456789abcdef", Kind: kind, Count: count})
+				if _, err := decodeHelperRecord(payload); err == nil {
+					t.Fatal("missing or zero operation count accepted")
+				}
+			}
+			count := uint64(domain.MaximumObservationSummaryCount + 1)
+			payload, _ := json.Marshal(helperRecord{ContainerID: "0123456789abcdef", Kind: kind, Count: &count})
+			if _, err := decodeHelperRecord(payload); err == nil {
+				t.Fatal("unbounded operation count accepted")
+			}
+		})
+		records = append(records, TraceRecord{Kind: kind, Count: 2, Bytes: 100})
+	}
+	observations, limitation, diagnostic := collectTraceDiagnostic(context.Background(), &traceReader{records: records})
+	if limitation != "" || !diagnostic.SessionComplete || len(observations) != len(kinds) {
+		t.Fatalf("operation trace incomplete: %s %+v", limitation, diagnostic)
+	}
+	for _, fact := range observations {
+		if fact.Category() != domain.ObservationFilesystem || fact.Count() != 2 || !strings.Contains(diagnostic.String(), fact.Subject()+":2") {
+			t.Fatalf("fact not retained: %+v", fact)
+		}
+	}
+	if len(retainedSuspiciousTraceFacts(diagnostic.KindCounts)) != 0 {
+		t.Fatal("workspace operation became a suspicious partial fact")
+	}
+	ledger, err := newObservationTraceLedger("npm-lifecycle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := ledger.maxEvents
+	if err := ledger.charge(helperRecord{Kind: kinds[0], Count: &count}, 100); err != nil {
+		t.Fatal(err)
+	}
+	one := uint64(1)
+	if err := ledger.charge(helperRecord{Kind: kinds[1], Count: &one}, 100); err == nil || ledger.events != count {
+		t.Fatal("operation aggregate replenished the shared budget")
+	}
+}
+
+func TestNPMEnvironmentLedgerBoundsAllFourSessionsWithoutReplenishment(t *testing.T) {
+	budget := traceBudgetForProfile("npm-lifecycle")
+	if budget.events != maximumTraceEvents || budget.bytes != maximumTraceBytes {
+		t.Fatal("physical collector budget changed")
+	}
+	ledger, err := newObservationTraceLedger("npm-lifecycle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for session := 0; session < 4; session++ {
+		count := uint64(maximumTraceEvents)
+		if err := ledger.charge(helperRecord{Kind: "filesystem-workspace-access", Count: &count}, 100); err != nil {
+			t.Fatalf("finite writer/readonly session %d exceeded the shared authorization: %v", session, err)
+		}
+	}
+	if ledger.events != 4*uint64(maximumTraceEvents) || ledger.bytes != 400 {
+		t.Fatal("normalized event counts were lost or double charged")
+	}
+	one := uint64(1)
+	if err := ledger.charge(helperRecord{Kind: "process-exec-expected", Count: &one}, 100); err == nil || ledger.events != 4*uint64(maximumTraceEvents) || ledger.bytes != 400 {
+		t.Fatal("fifth session replenished the aggregate or a refused batch changed counters")
+	}
+	for _, profile := range []string{"pypi-wheel", "github-elf", "terraform-provider"} {
+		other, err := newObservationTraceLedger(profile)
+		if err != nil || other.maxEvents != uint64(maximumTraceEvents) || other.maxBytes != maximumTraceBytes {
+			t.Fatal("unrelated profile authorization changed", profile, err)
+		}
+	}
 }
