@@ -27,12 +27,14 @@ type SharedObserver struct {
 	streams    map[string]*sharedTraceReader
 	sessions   map[string]*observerSecuritySession
 	failStop   func(context.Context) error
+	helperDone <-chan struct{}
 	diagnostic io.Writer
 	sequence   uint64
 	fault      error
 	closing    bool
 	closeOnce  sync.Once
 	closeErr   error
+	teardowns  sync.WaitGroup
 	// teardownAfterPhase1, teardownBeforePhase2, and teardownAfterPhase2 are
 	// unexported test seams.
 	// Production leaves them nil. All run after SharedObserver.mu is released.
@@ -499,12 +501,10 @@ func (o *SharedObserver) Fail(err error) {
 
 // setFailStop binds the observer to its owning supervisor's exact helper
 // process handle. It is configured only during trusted composition.
-func (o *SharedObserver) setFailStop(failStop func(context.Context) error) {
-	if o == nil || failStop == nil {
-		return
-	}
+func (o *SharedObserver) setFailStop(failStop func(context.Context) error, helperDone <-chan struct{}) {
 	o.mu.Lock()
 	o.failStop = failStop
+	o.helperDone = helperDone
 	o.mu.Unlock()
 }
 
@@ -528,20 +528,30 @@ func (o *SharedObserver) Close() error {
 		return nil
 	}
 	o.closeOnce.Do(func() {
+		o.beginClose()
 		o.mu.Lock()
-		o.closing = true
-		batch := o.beginTeardownLocked()
-		for _, reader := range o.streams {
-			closeSharedTraceReaderDone(reader)
-			batch.add(reader.session)
-		}
-		o.streams = make(map[string]*sharedTraceReader)
-		o.sessions = make(map[string]*observerSecuritySession)
+		batch := o.detachStreamsLocked()
 		o.mu.Unlock()
-		o.completeTeardown(batch)
 		o.closeErr = o.listener.Close()
+		o.completeTeardown(batch)
+		o.teardowns.Wait()
 	})
 	return o.closeErr
+}
+
+func (o *SharedObserver) beginClose() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.closing = true
+	if o.fault == nil && len(o.streams) != 0 {
+		o.fault = observerFault{reason: "LIFECYCLE_ERROR"}
+	}
+	for _, session := range o.sessions {
+		requestObserverSessionTeardown(session)
+	}
+	for _, reader := range o.streams {
+		closeSharedTraceReaderDone(reader)
+	}
 }
 
 func (o *SharedObserver) Start(_ context.Context, containerID string) (TraceReader, error) {
@@ -662,9 +672,12 @@ func (o *SharedObserver) startProfileWithBudget(ctx context.Context, containerID
 		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
 	}
 	o.mu.Lock()
-	active := o.fault == nil && !o.closing
+	fault, closing, helperDone := o.fault, o.closing, o.helperDone
 	o.mu.Unlock()
-	if !active {
+	if fault != nil {
+		return nil, fault
+	}
+	if closing {
 		return nil, observerFault{reason: "LIFECYCLE_ERROR"}
 	}
 	var session *observerSecuritySession
@@ -679,6 +692,7 @@ func (o *SharedObserver) startProfileWithBudget(ctx context.Context, containerID
 	}
 	session.mu.Lock()
 	session.failStop = o.failStopHelper
+	session.helperDone = helperDone
 	session.mu.Unlock()
 	budget := traceBudgetForProfile(profile)
 	shared := &sharedTraceReader{
@@ -741,7 +755,9 @@ func (o *SharedObserver) receive() {
 	for {
 		size, _, err := o.listener.ReadFromUnix(buffer)
 		if err != nil {
-			o.fail(errors.New("observer stream failed"))
+			if !errors.Is(err, net.ErrClosed) {
+				o.fail(errors.New("observer stream failed"))
+			}
 			return
 		}
 		record, err := decodeHelperRecord(buffer[:size])
@@ -750,6 +766,10 @@ func (o *SharedObserver) receive() {
 			return
 		}
 		o.mu.Lock()
+		if o.closing || o.fault != nil {
+			o.mu.Unlock()
+			return
+		}
 		reader := o.streams[record.ContainerID]
 		if reader == nil {
 			o.mu.Unlock()
@@ -805,14 +825,7 @@ func (o *SharedObserver) receive() {
 				}
 				o.fault = fault
 			}
-			batch := o.beginTeardownLocked(reader.session)
-			closeSharedTraceReaderDone(reader)
-			for _, remaining := range o.streams {
-				closeSharedTraceReaderDone(remaining)
-				batch.add(remaining.session)
-			}
-			o.streams = make(map[string]*sharedTraceReader)
-			o.sessions = make(map[string]*observerSecuritySession)
+			batch := o.detachStreamsLocked()
 			o.mu.Unlock()
 			o.completeTeardown(batch)
 			return
@@ -826,9 +839,10 @@ func (o *SharedObserver) receive() {
 			// concurrent closure phases (especially the persistent anchor)
 			// must retain their independent observer sessions.
 			batch := o.beginSingleTeardownLocked(reader.session)
+			o.trackTeardownLocked(batch)
 			closeSharedTraceReaderDone(reader)
 			o.mu.Unlock()
-			o.completeTeardown(batch)
+			go o.completeTeardown(batch)
 			continue
 		}
 		if record.Kind == "container-start" {
@@ -882,18 +896,48 @@ func (o *SharedObserver) fail(err error) {
 	if o.fault == nil {
 		o.fault = err
 	}
+	batch := o.detachStreamsLocked()
+	o.mu.Unlock()
+	o.completeTeardown(batch)
+}
+
+// rejectForHelperStop latches rejection before requesting process termination.
+// The caller can own a direct-exec lease, so this must not wait for teardown.
+func (o *SharedObserver) rejectForHelperStop(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.fault == nil {
+		o.fault = err
+	}
+	for _, session := range o.sessions {
+		session.mu.Lock()
+		requestObserverSessionTeardownLocked(session)
+		markObserverSessionPoisonedLocked(session)
+		session.mu.Unlock()
+	}
+	for _, reader := range o.streams {
+		closeSharedTraceReaderDone(reader)
+	}
+}
+
+func (o *SharedObserver) detachStreamsLocked() sharedObserverTeardownBatch {
 	batch := o.beginTeardownLocked()
 	for _, reader := range o.streams {
 		closeSharedTraceReaderDone(reader)
 		batch.add(reader.session)
 	}
-	for _, session := range o.sessions {
-		batch.add(session)
-	}
 	o.streams = make(map[string]*sharedTraceReader)
 	o.sessions = make(map[string]*observerSecuritySession)
-	o.mu.Unlock()
-	o.completeTeardown(batch)
+	o.trackTeardownLocked(batch)
+	return batch
+}
+
+// Register work before releasing mu. Close detaches the last sessions under
+// the same lock before waiting, and no later receive or registration can add work.
+func (o *SharedObserver) trackTeardownLocked(batch sharedObserverTeardownBatch) {
+	if len(batch.sessions) != 0 {
+		o.teardowns.Add(1)
+	}
 }
 
 type sharedObserverTeardownBatch struct {
@@ -906,15 +950,12 @@ type sharedObserverTeardownBatch struct {
 
 // beginTeardownLocked is Phase 1. SharedObserver.mu is held. It records
 // irreversible session intent but never waits for a lifecycle gate or peer.
-func (o *SharedObserver) beginTeardownLocked(initial ...*observerSecuritySession) sharedObserverTeardownBatch {
+func (o *SharedObserver) beginTeardownLocked() sharedObserverTeardownBatch {
 	batch := sharedObserverTeardownBatch{
 		seen:         make(map[*observerSecuritySession]struct{}),
 		afterPhase1:  o.teardownAfterPhase1,
 		beforePhase2: o.teardownBeforePhase2,
 		afterPhase2:  o.teardownAfterPhase2,
-	}
-	for _, session := range initial {
-		batch.add(session)
 	}
 	for _, session := range o.sessions {
 		batch.add(session)
@@ -952,6 +993,7 @@ func (o *SharedObserver) completeTeardown(batch sharedObserverTeardownBatch) {
 	if len(batch.sessions) == 0 {
 		return
 	}
+	defer o.teardowns.Done()
 	if batch.afterPhase1 != nil {
 		batch.afterPhase1()
 	}

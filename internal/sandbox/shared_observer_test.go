@@ -367,6 +367,51 @@ func TestSharedObserverStreamTerminalTeardownIsTwoPhase(t *testing.T) {
 	}
 }
 
+func TestSharedObserverStreamEndLetsAnotherStreamAdvanceDuringTeardown(t *testing.T) {
+	observer, err := NewSharedObserver(observerEndpoint(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	session := registerTeardownTestSession(t, "0123456789abcdef")
+	ending := attachTeardownTestSession(t, observer, session)
+	owner, err := acquireDirectExecLifecycle(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.release()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	const siblingID = "fedcba9876543210"
+	sibling, err := observer.Start(ctx, siblingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTeardownRecord(t, observer.endpoint, helperRecord{ContainerID: session.containerID, Kind: "stream-end"})
+	awaitTeardownTestSignal(t, ending.done, "normal stream end")
+	if activeObserverSession(session.containerID) != nil {
+		t.Fatal("ended stream still admits new execution")
+	}
+	writeTeardownRecord(t, observer.endpoint, helperRecord{ContainerID: siblingID, Kind: "process-exec-expected"})
+	if record, err := sibling.Next(ctx); err != nil || record.Kind != "process-exec-expected" {
+		t.Fatalf("sibling stopped receiving while the first session was held: record=%v err=%v", record, err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- observer.Close() }()
+	if _, err := sibling.Next(ctx); err == nil || errors.Is(err, io.EOF) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close did not report the unfinished sibling as incomplete: %v", err)
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned before outstanding teardown: %v", err)
+	default:
+	}
+	owner.release()
+	if err := <-closed; err != nil || registeredExactObserverSession(session.containerID, session) {
+		t.Fatalf("Close did not finish the ended session: %v", err)
+	}
+}
+
 func TestSharedObserverCompletedProbeDoesNotRevokeAnchor(t *testing.T) {
 	observer, err := NewSharedObserver(observerEndpoint(t))
 	if err != nil {

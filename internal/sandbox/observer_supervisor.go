@@ -31,6 +31,7 @@ type ObserverSupervisor struct {
 
 	mu        sync.Mutex
 	closing   bool
+	stopping  bool
 	failStop  bool
 	closeOnce sync.Once
 	closeErr  error
@@ -83,12 +84,12 @@ func newObserverSupervisor(ctx context.Context, launcher ObserverLauncher, remot
 		return nil, err
 	}
 	supervisor.observer = observer
-	observer.setFailStop(supervisor.failStopHelper)
 	helper, err := launcher(ctx, remotePath, outputPath)
 	if err != nil {
 		return nil, errors.Join(errors.New("start observer supervisor helper"), err, supervisor.Close())
 	}
 	supervisor.helper = helper
+	observer.setFailStop(supervisor.failStopHelper, helper.Done())
 	remoteID, err := verifyOwnedObserverSocket(remotePath)
 	if err != nil {
 		return nil, errors.Join(errors.New("verify observer helper readiness endpoint"), err, supervisor.Close())
@@ -114,9 +115,11 @@ func (s *ObserverSupervisor) Observer() TraceObserver {
 func (s *ObserverSupervisor) watchHelper() {
 	<-s.helper.Done()
 	s.mu.Lock()
-	closing := s.closing
+	closing, failStop := s.closing, s.failStop
 	s.mu.Unlock()
-	if !closing {
+	if failStop {
+		s.observer.Fail(observerFault{reason: "HELPER_FAIL_STOP"})
+	} else if !closing {
 		s.observer.Fail(observerFault{reason: "HELPER_CRASHED"})
 	}
 }
@@ -128,30 +131,39 @@ func (s *ObserverSupervisor) failStopHelper(ctx context.Context) error {
 	if s == nil || ctx == nil || s.helper == nil || s.observer == nil {
 		return errors.New("observer helper fail-stop is unavailable")
 	}
+	// Revoke new authority immediately. The helper watcher finishes the
+	// teardown after exit, outside any direct-exec lease held by this caller.
+	s.observer.rejectForHelperStop(observerFault{reason: "HELPER_FAIL_STOP"})
 	s.mu.Lock()
-	alreadyStopped := s.failStop
 	s.failStop = true
-	s.closing = true
-	helper := s.helper
 	s.mu.Unlock()
-	if !alreadyStopped {
-		s.observer.Fail(observerFault{reason: "HELPER_FAIL_STOP"})
-	}
-	if !alreadyStopped {
-		if err := helper.Stop(ctx); err != nil {
-			select {
-			case <-helper.Done():
-				return nil
-			default:
-				return errors.New("observer helper fail-stop was not confirmed")
-			}
-		}
-	}
+	_ = s.stopHelper(ctx)
 	select {
-	case <-helper.Done():
+	case <-s.helper.Done():
 		return nil
 	default:
 		return errors.New("observer helper fail-stop was not confirmed")
+	}
+}
+
+// stopHelper issues one stop and lets other callers wait for exact process
+// termination within their own context. No observer teardown runs here.
+func (s *ObserverSupervisor) stopHelper(ctx context.Context) error {
+	s.mu.Lock()
+	s.closing = true
+	start := !s.stopping
+	s.stopping = true
+	s.mu.Unlock()
+	if start {
+		if err := s.helper.Stop(ctx); err != nil {
+			return err
+		}
+	}
+	select {
+	case <-s.helper.Done():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -170,13 +182,22 @@ func (s *ObserverSupervisor) close() error {
 	s.mu.Lock()
 	s.closing = true
 	s.mu.Unlock()
+	if s.observer != nil {
+		s.observer.beginClose()
+	}
 	var cleanupErr error
-	if s.helper != nil && !s.failStop {
+	if s.helper != nil {
 		stopContext, cancel := context.WithTimeout(context.Background(), supervisorStopTimeout)
-		if err := s.helper.Stop(stopContext); err != nil {
+		if err := s.stopHelper(stopContext); err != nil {
 			cleanupErr = errors.Join(cleanupErr, errors.New("observer helper cleanup failed"))
 		}
 		cancel()
+		select {
+		case <-s.helper.Done():
+		default:
+			s.observer.rejectForHelperStop(observerFault{reason: "HELPER_UNAVAILABLE"})
+			return errors.Join(cleanupErr, errors.New("observer helper termination was not confirmed"))
+		}
 	}
 	if s.remoteID != nil {
 		if err := removeOwnedObserverSocket(s.remotePath, s.remoteID); err != nil {

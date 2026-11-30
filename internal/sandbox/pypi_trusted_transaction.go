@@ -644,7 +644,8 @@ func pythonCommandErrorReason(err error) string {
 	var fault observerFault
 	if errors.As(err, &fault) {
 		switch fault.reason {
-		case "LIFECYCLE_ERROR", "HELPER_UNAVAILABLE", "EVENT_LIMIT", "BYTE_LIMIT", "CHANNEL_OVERFLOW", "TOPOLOGY_INVALID", "TOPOLOGY_NOT_READY", "STREAM_FAULT":
+		case "LIFECYCLE_ERROR", "HELPER_UNAVAILABLE", "HELPER_CRASHED", "HELPER_FAIL_STOP", "ATTRIBUTION_FAILURE",
+			"EVENT_LIMIT", "BYTE_LIMIT", "CHANNEL_OVERFLOW", "TOPOLOGY_INVALID", "TOPOLOGY_NOT_READY", "STREAM_FAULT":
 			return fault.reason
 		}
 	}

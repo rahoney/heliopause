@@ -234,9 +234,11 @@ R8과 D5를 완료했다. 이 절의 이전 단계 기록은 당시 범위이며
 
 - **C01 Quick·Apple Silicon 통과 · S04 보호 병합 BLOCKED**. PR #39의 `32c5626` CI495(`46235997462`, attempt 1)는 16:47:18 KST에 14개 성공, pipx·pnpm·Required 실패로 종료했다. PNPM의 17·11건 보고는 CI469와 같으며 두 커밋에서 어느 한 stream의 오류 통지 하나만으로 같은 두 보고가 나오는 것을 확인했다. pipx `cowsay==6.0`의 `startPhase`는 관찰 초기화 하위 오류를 보존하지 않는다. 로컬 C01 A/B 및 `32c5626` 소스로 재빌드한 관찰기의 표적 pnpm·pipx 시험이 통과했다. 실제 로컬 pnpm peer의 정상 대조는 36개 스트림·송신 오류 0으로 통과했다. 수신을 1.1초 멈추자 한 소켓의 EAGAIN 975회와 유실 243건이 같은 최초 스트림으로 연결됐고 CI와 같은 17·11건 및 승격 거부가 재현됐다. pipx는 초기화 계측을 붙인 실제 설치·업데이트에서 33개 스트림·오류 0으로 통과했다. 과거 CI를 촉발한 지연·최초 errno 및 pipx의 원인은 미확정이다. KST 11-29 실패 재시도 1회이며 이번 11-30 로컬 교정은 새 hosted 실행을 시작하지 않았다. 연속 실패 정지선은 유지한다. [CI495](https://github.com/rahoney/heliopause/actions/runs/46235997462) · [CI469](https://github.com/rahoney/heliopause/actions/runs/42419501621/job/128544660909)
 
-- **11-30 최초 오류와 관찰기 수신 대기 교정**. 진단 누락 세 건을 재현해 최초 유실 스트림과 Python 초기화 하위 원인을 기록한다. 한 연결의 첫 프레임 대기로 다른 연결이 막히는 경로를 전용 소켓에서 재현해 기존 poll 루프로 교정했다. 교정 후 후속 정상 연결은 앞 연결 해제 전에 약 2.1ms 만에 응답했다. 정본 C++ 138개, Quick, race, 실제 pnpm peer 177.27초·pipx 165.33초가 통과했다. 과거 CI에서 이 대기 지점이 실제로 발생했는지와 pipx 최초 실패는 미확정이다.
+- **11-30 최초 오류와 관찰기 수신 대기 교정**. 진단 누락 세 건을 재현해 최초 유실 스트림과 Python 초기화 하위 원인을 기록한다. 한 연결의 첫 프레임 대기로 다른 연결이 막히는 경로를 전용 소켓에서 재현해 기존 poll 루프로 교정했다. 교정 후 후속 정상 연결은 앞 연결 해제 전에 약 2.1ms 만에 응답했다. 정본 C++ 138개, Quick, race, 실제 pnpm peer 177.27초·pipx 165.33초가 통과했다. 후속 대조에서 진행 중인 direct-exec와 정상 스트림 종료가 겹치면 Go 수신이 멈추고 동료 스트림의 datagram이 쌓임을 확인했다. pipx의 과거 오류는 격리 준비와 읽기 전용 앵커 뒤의 개별 관찰 시작으로 좁혔다. 이 대기 경로들의 실제 CI 기여와 pipx 최초 하위 오류는 미확정이다.
 
 - **보호 PR 리뷰 확인**. `license/cla`는 pending이며 CLA Assistant는 `rahoney`의 서명 완료와 다섯 커밋에 연결된 `codex`의 미서명을 표시한다. CodeQL 대화 네 건이 열려 있다. UV 공급 주소 검사의 교정 `c665aed`는 고정 Go의 생성기 시험과 정본 Quick·문서를 통과한 로컬 커밋이다. 보호 PR의 Required, CLA, 리뷰 해소가 확인된 뒤 서명 후보에서 S04 설치·업데이트 검증을 진행한다. [CLA 확인](https://github.com/rahoney/heliopause/pull/39#issuecomment-7181451480) · [PR](https://github.com/rahoney/heliopause/pull/39)
+
+- **11-30 공유 관찰기 종료 경합 교정 · 로컬 통과**. 정상 종료 정리를 수신 루프 밖에서 추적한다. fail-stop은 새 승인을 먼저 막고, supervisor는 정확한 helper 종료 확인 뒤에만 잠금과 소켓을 정리한다. 프로필 등록 전 최초 오류를 보존한다. 전체 sandbox race, 정본 Quick·문서·연결 검사, Darwin arm64 교차 빌드, 실제 pnpm peer 155.31초·pipx 154.00초가 통과했다. 네이티브 임시 자원 정리와 Host 인벤토리 복원을 확인했다. CI495 당시 최초 촉발점 두 건은 미확정으로 남는다.
 
 ## 1. 현재 상태
 

@@ -469,12 +469,30 @@ func TestPythonCommandDiagnosticOnlyFixedReasons(t *testing.T) {
 	}{
 		{context.DeadlineExceeded, "DEADLINE_EXCEEDED"},
 		{observerFault{reason: "LIFECYCLE_ERROR"}, "LIFECYCLE_ERROR"},
+		{observerFault{reason: "HELPER_CRASHED"}, "HELPER_CRASHED"},
+		{observerFault{reason: "HELPER_FAIL_STOP"}, "HELPER_FAIL_STOP"},
+		{observerFault{reason: "ATTRIBUTION_FAILURE"}, "ATTRIBUTION_FAILURE"},
 		{errors.New("credential secret"), "COMMAND_ERROR"},
 		{errors.New("/host/private"), "COMMAND_ERROR"},
 		{observerFault{reason: "SECRET"}, "COMMAND_ERROR"},
 	} {
 		if got := pythonCommandErrorReason(c.err); got != c.want {
 			t.Fatalf("got %s want %s", got, c.want)
+		}
+	}
+}
+
+func TestPythonProfileRegistrationRetainsLatchedObserverFault(t *testing.T) {
+	const container = "0123456789abcdef"
+	first := observerFault{reason: "STREAM_FAULT", site: "DROPPED_COUNT", stream: container}
+	observer := &SharedObserver{fault: first, closing: true}
+	budget := &observationTraceLedger{maxEvents: uint64(defaultTraceBudget.events), maxBytes: defaultTraceBudget.bytes}
+	_, wheelErr := observer.StartPythonClosureProfileWithBudget(context.Background(), container, "pypi-wheel", pythonClosureObservation, budget)
+	_, pipxErr := observer.StartPipxRuntimeProfileWithBudget(context.Background(), container, pythonClosureObservation, budget)
+	for _, err := range []error{wheelErr, pipxErr} {
+		var fault observerFault
+		if !errors.As(err, &fault) || fault.reason != first.reason || fault.site != first.site || fault.stream != first.stream {
+			t.Fatalf("profile registration lost the first observer error: %#v", err)
 		}
 	}
 }

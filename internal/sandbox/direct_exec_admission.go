@@ -541,7 +541,8 @@ type observerSecuritySession struct {
 	poisoned                                   bool
 	invalidated                                bool
 	teardownRequested                          bool
-	terminalCleanupOwned                       bool
+	helperExitRequired                         bool
+	helperDone                                 <-chan struct{}
 	lifecycleGate                              chan struct{}
 	failStop                                   func(context.Context) error
 	// normalBeforePeerLock is an unexported test synchronization seam. It is
@@ -697,23 +698,20 @@ func forgetObserverSession(session *observerSecuritySession) {
 	if session == nil {
 		return
 	}
-	// Exact helper fail-stop synchronously calls SharedObserver.Fail, which in
-	// turn forgets every session. The owner marks this narrow terminal state
-	// before invoking fail-stop so that same-session re-entry cannot wait on
-	// the lifecycle lease that the fail-stop owner must retain until confirmed.
 	requestObserverSessionTeardown(session)
-	session.mu.Lock()
-	terminalOwner := session.terminalCleanupOwned
-	session.mu.Unlock()
-	if terminalOwner {
-		forgetObserverSessionOwned(session)
-		return
-	}
 	lifecycle, err := acquireDirectExecLifecycle(context.Background(), session)
 	if err != nil {
 		return
 	}
 	defer lifecycle.release()
+	session.mu.Lock()
+	helperExitRequired, helperDone := session.helperExitRequired, session.helperDone
+	session.mu.Unlock()
+	if helperExitRequired && helperDone != nil {
+		// An owner may have returned an unconfirmed stop. Keep its peer and
+		// registered identity until the exact supervisor-owned process exits.
+		<-helperDone
+	}
 	forgetObserverSessionOwned(session)
 }
 
@@ -829,7 +827,7 @@ func failStopAmbiguousObserverSessionOwned(session *observerSecuritySession, cau
 	}
 	session.mu.Lock()
 	markObserverSessionPoisonedLocked(session)
-	session.terminalCleanupOwned = true
+	session.helperExitRequired = true
 	stop := session.failStop
 	session.mu.Unlock()
 	if stop == nil {
