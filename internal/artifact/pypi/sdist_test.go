@@ -81,6 +81,20 @@ func TestInspectSdistRejectsUnsafeAndUnsupportedBuildMetadata(t *testing.T) {
 	}
 }
 
+func TestInspectSdistAcceptsPlainHeaderInPAXArchive(t *testing.T) {
+	const metadata = "example-1.0/PKG-INFO"
+	archive := makeSdist(t, map[string][]byte{
+		metadata:                          []byte("Name: example\nVersion: 1.0\n"),
+		"example-1.0/pyproject.toml":      []byte("[build-system]\nrequires = [\"wheel\"]\nbuild-backend = \"backend\"\n"),
+		"example-1.0/example/__init__.py": []byte("value = 1\n"),
+	}, metadata)
+	sum := sha256.Sum256(archive)
+	info, err := InspectSdist(bytes.NewReader(archive), "example-1.0.tar.gz", hex.EncodeToString(sum[:]), DefaultSdistLimits())
+	if err != nil || info.PythonSourceInventory.MemberCount != 1 {
+		t.Fatalf("mixed POSIX archive: sources=%+v err=%v", info.PythonSourceInventory, err)
+	}
+}
+
 func TestInspectSdistRejectsNonPAXArchive(t *testing.T) {
 	var out bytes.Buffer
 	gz := gzip.NewWriter(&out)
@@ -116,13 +130,17 @@ func FuzzInspectSdistNoPanic(f *testing.F) {
 	})
 }
 
-func makeSdist(t *testing.T, files map[string][]byte) []byte {
+func makeSdist(t *testing.T, files map[string][]byte, ustarMembers ...string) []byte {
 	t.Helper()
 	var out bytes.Buffer
 	gz := gzip.NewWriter(&out)
 	tw := tar.NewWriter(gz)
 	for name, body := range files {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg, Format: tar.FormatPAX, PAXRecords: map[string]string{"comment": "heliopause"}}); err != nil {
+		header := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg, Format: tar.FormatPAX, PAXRecords: map[string]string{"comment": "heliopause"}}
+		if slices.Contains(ustarMembers, name) {
+			header.Format, header.PAXRecords = tar.FormatUSTAR, nil
+		}
+		if err := tw.WriteHeader(header); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tw.Write(body); err != nil {

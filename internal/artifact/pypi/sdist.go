@@ -69,6 +69,7 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 	var files, uncompressed int64
 	metadata := map[string][]byte{}
 	var sources []pythonSourceMember
+	var hasPAX bool
 	for {
 		header, nextErr := archive.Next()
 		if errors.Is(nextErr, io.EOF) {
@@ -77,7 +78,12 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 		if nextErr != nil {
 			return SdistInspection{}, errors.New("sdist archive is invalid")
 		}
-		if header.Format != tar.FormatPAX {
+		switch header.Format {
+		case tar.FormatPAX:
+			hasPAX = true
+		case tar.FormatUSTAR:
+			// PAX uses ordinary USTAR headers for members without extensions.
+		default:
 			return SdistInspection{}, errors.New("sdist must use POSIX.1-2001 PAX tar format")
 		}
 		files++
@@ -126,6 +132,9 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 		default:
 			return SdistInspection{}, errors.New("sdist contains unsupported file type")
 		}
+	}
+	if !hasPAX {
+		return SdistInspection{}, errors.New("sdist must use POSIX.1-2001 PAX tar format")
 	}
 	if root != project+"-"+version || len(metadata["PKG-INFO"]) == 0 || len(metadata["pyproject.toml"]) == 0 {
 		return SdistInspection{}, errors.New("sdist metadata does not match filename")
