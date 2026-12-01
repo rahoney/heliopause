@@ -47,6 +47,10 @@ type SdistInspection struct {
 // InspectSdist validates a public PEP 517 .tar.gz source distribution without
 // extracting it to the Host filesystem or invoking its build backend.
 func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits SdistLimits) (SdistInspection, error) {
+	return inspectSdist(reader, filename, declaredSHA256, limits, nil)
+}
+
+func inspectSdist(reader io.Reader, filename, declaredSHA256 string, limits SdistLimits, capture *pythonSourceCapture) (SdistInspection, error) {
 	if reader == nil || filename == "" || !validSHA256(declaredSHA256) || limits.MaxCompressed <= 0 || limits.MaxUncompressed <= 0 || limits.MaxFiles <= 0 || limits.MaxMetadata <= 0 {
 		return SdistInspection{}, errors.New("sdist intake input is invalid")
 	}
@@ -122,6 +126,14 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 				}
 				metadata[path.Base(name)] = body
 			} else if isPythonSourceMember(name) {
+				if capture != nil {
+					member, err := capture.read(name, header.Size, archive)
+					if err != nil {
+						return SdistInspection{}, err
+					}
+					sources = append(sources, member)
+					continue
+				}
 				digest := sha256.New()
 				size, err := io.Copy(digest, archive)
 				if err != nil || size != header.Size {

@@ -105,6 +105,10 @@ func TestDerivedWheelStaticResultRemainsAvailableToDynamicPhase(t *testing.T) {
 		!strings.Contains(evidence[0].Summary(), "Python .py members=1; source manifest SHA256="+wheel.PythonSourceInventory().ManifestSHA256) {
 		t.Fatalf("source inventory was not bound to the derived wheel: %+v", evidence)
 	}
+	files, err := inspector.ReadPythonSourceInput(context.Background(), artifact, wheel.PythonSourceInventory(), 5)
+	if err != nil || len(files) != 1 || files[0].Path != "example/__init__.py" || string(files[0].Body) != "pass\n" {
+		t.Fatalf("derived wheel source = %+v, %v", files, err)
+	}
 }
 
 func TestCompositeRetainsStaticReportAfterDynamicFailure(t *testing.T) {
