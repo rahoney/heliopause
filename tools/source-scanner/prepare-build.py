@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import tomllib
 
 
@@ -66,16 +67,18 @@ def prepare(crate, generator, output):
         shutil.copyfileobj(compressed, dest)
     executable.chmod(0o500)
     grammar = output / GRAMMAR
-    for dialect in ("typescript", "tsx"):
-        directory = grammar / dialect
-        correct_grammar(directory / "src/grammar.json")
-        subprocess.run(
-            [executable, "generate", "--abi", "14", "src/grammar.json"],
-            cwd=directory,
-            env={"LANG": "C", "LC_ALL": "C"},
-            stdin=subprocess.DEVNULL,
-            check=True,
-        )
+    # The build runs under a numeric UID that may have no passwd entry.
+    with tempfile.TemporaryDirectory(prefix=".generator-home-", dir=output) as home:
+        for dialect in ("typescript", "tsx"):
+            directory = grammar / dialect
+            correct_grammar(directory / "src/grammar.json")
+            subprocess.run(
+                [executable, "generate", "--abi", "14", "src/grammar.json"],
+                cwd=directory,
+                env={"HOME": home, "LANG": "C", "LC_ALL": "C"},
+                stdin=subprocess.DEVNULL,
+                check=True,
+            )
     executable.unlink()
 
     # Only the corrected TS crate changes source. All transitive package
