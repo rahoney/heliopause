@@ -113,3 +113,34 @@ func testGitleaksPublicMetadataContract(t *testing.T, c *checker, executable str
 		})
 	}
 }
+
+func TestUbuntuPublicMetadataRequiresOriginalAndExactFinding(t *testing.T) {
+	original, err := os.ReadFile(filepath.Join("../..", publicUbuntuSnapshotMetadata))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"valid", "changed", "extra", "wrong-path", "wrong-line"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			name := filepath.Join(root, publicUbuntuSnapshotMetadata)
+			body := string(original)
+			finding := publicMetadataFinding{RuleID: "square-access-token", File: publicUbuntuSnapshotMetadata, StartLine: 426, EndLine: 426, StartColumn: 3, EndColumn: 35}
+			findings := []publicMetadataFinding{finding}
+			switch mode {
+			case "changed":
+				body += " "
+			case "extra":
+				findings = append(findings, publicMetadataFinding{RuleID: finding.RuleID, File: finding.File, StartLine: 427, EndLine: 427, StartColumn: 3, EndColumn: 35})
+			case "wrong-path":
+				findings[0].File = "other/InRelease"
+			case "wrong-line":
+				findings[0].EndLine++
+			}
+			writeTestFile(t, name, body)
+			c := &checker{root: root, stdout: io.Discard}
+			if err := c.verifyPublicMetadataFindings(findings); (err == nil) != (mode == "valid") {
+				t.Fatal("unexpected public metadata disposition", err)
+			}
+		})
+	}
+}

@@ -11,15 +11,38 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
-// This official PyPI JSON repeats the wheel's public MD5 in two fields. The
-// pinned scanner mistakes its prefix for a payment token. Retain the original
-// bytes and every rule; neither a path nor a line alone grants an exemption.
+// The scanner mistakes a public wheel MD5 and a public Ubuntu index MD5 for
+// payment tokens. Match the complete original bytes and the exact findings.
 const publicPygmentsMetadata = "tools/pipx/supply/pygments/metadata.json"
-const publicPygmentsMetadataSHA256 = "330104a10adc8a587e3f98f4e207557125ca0c1d489e129334da5acb2b813a03"
+const publicUbuntuSnapshotMetadata = "tools/source-scanner/ubuntu-snapshot/20261128T000000Z/dists/noble-security/InRelease"
+
+type publicMetadataSpec struct {
+	sha256  string
+	line    int
+	columns []int
+}
+
+func publicMetadataFile(path string) (publicMetadataSpec, bool) {
+	switch path {
+	case publicPygmentsMetadata:
+		return publicMetadataSpec{
+			sha256: "330104a10adc8a587e3f98f4e207557125ca0c1d489e129334da5acb2b813a03",
+			line:   1, columns: []int{3155, 3357},
+		}, true
+	case publicUbuntuSnapshotMetadata:
+		return publicMetadataSpec{
+			sha256: "a3849ffa5d069c5a6cc929dc55e1fd946aff6e3da4f97d88f20059b6b7d6d203",
+			line:   426, columns: []int{3},
+		}, true
+	default:
+		return publicMetadataSpec{}, false
+	}
+}
 
 type publicMetadataFinding struct {
 	RuleID, File, SymlinkFile, Commit          string
@@ -54,7 +77,7 @@ func (c *checker) runGitleaksWithPublicMetadata(step, executable string, argumen
 	if err := c.verifyPublicMetadataFindings(findings); err != nil {
 		return original
 	}
-	fmt.Fprintf(c.stdout, "[check] verified %d exact public wheel MD5 false positives; all scanner rules retained\n", len(findings))
+	fmt.Fprintf(c.stdout, "[check] verified %d exact public metadata MD5 false positives; all scanner rules retained\n", len(findings))
 	return nil
 }
 
@@ -82,29 +105,35 @@ func (c *checker) verifyPublicMetadataFindings(findings []publicMetadataFinding)
 	if len(findings) == 0 {
 		return errors.New("public metadata findings missing")
 	}
-	groups := map[string]map[int]bool{}
+	type blob struct {
+		path, commit string
+	}
+	groups := map[blob]map[int]bool{}
 	for _, f := range findings {
-		if f.RuleID != "square-access-token" || filepath.ToSlash(f.File) != publicPygmentsMetadata || f.SymlinkFile != "" || f.StartLine != 1 || f.EndLine != 1 || (f.StartColumn != 3155 && f.StartColumn != 3357) || f.EndColumn != f.StartColumn+32 {
+		key := blob{path: filepath.ToSlash(f.File), commit: f.Commit}
+		spec, found := publicMetadataFile(key.path)
+		if !found || f.RuleID != "square-access-token" || f.SymlinkFile != "" || f.StartLine != spec.line || f.EndLine != spec.line || !slices.Contains(spec.columns, f.StartColumn) || f.EndColumn != f.StartColumn+32 {
 			return errors.New("finding is outside exact public metadata")
 		}
-		if groups[f.Commit] == nil {
-			groups[f.Commit] = map[int]bool{}
+		if groups[key] == nil {
+			groups[key] = map[int]bool{}
 		}
-		if groups[f.Commit][f.StartColumn] {
+		if groups[key][f.StartColumn] {
 			return errors.New("duplicate public metadata finding")
 		}
-		groups[f.Commit][f.StartColumn] = true
+		groups[key][f.StartColumn] = true
 	}
-	for commit, positions := range groups {
-		if len(positions) != 2 {
+	for key, positions := range groups {
+		spec, _ := publicMetadataFile(key.path)
+		if len(positions) != len(spec.columns) {
 			return errors.New("public metadata findings incomplete")
 		}
 		var body []byte
 		var err error
-		if commit == "" {
-			body, err = readPublicMetadataBounded(filepath.Join(c.root, filepath.FromSlash(publicPygmentsMetadata)))
+		if key.commit == "" {
+			body, err = readPublicMetadataBounded(filepath.Join(c.root, key.path))
 		} else {
-			if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(commit) {
+			if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(key.commit) {
 				return errors.New("historical finding commit is invalid")
 			}
 			git, lookErr := exec.LookPath(executableName("git"))
@@ -112,14 +141,14 @@ func (c *checker) verifyPublicMetadataFindings(findings []publicMetadataFinding)
 				return lookErr
 			}
 			var output string
-			output, err = c.runCommandWithTimeout("Gitleaks exact public metadata blob", time.Minute, c.offlineEnvironment(), git, "show", commit+":"+publicPygmentsMetadata)
+			output, err = c.runCommandWithTimeout("Gitleaks exact public metadata blob", time.Minute, c.offlineEnvironment(), git, "show", key.commit+":"+key.path)
 			body = []byte(output)
 		}
 		if err != nil {
 			return err
 		}
 		digest := sha256.Sum256(body)
-		if hex.EncodeToString(digest[:]) != publicPygmentsMetadataSHA256 {
+		if hex.EncodeToString(digest[:]) != spec.sha256 {
 			return errors.New("public metadata original bytes differ")
 		}
 	}
