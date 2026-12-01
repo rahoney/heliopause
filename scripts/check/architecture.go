@@ -196,10 +196,11 @@ func validateCurrentImports(modulePath string, packages []packageMetadata) []str
 			modulePath + "/internal/core/domain":   true,
 		},
 		modulePath + "/internal/inspection/npm": {
-			modulePath + "/internal/artifact/npm":    true,
-			modulePath + "/internal/core/domain":     true,
-			modulePath + "/internal/core/ports":      true,
-			modulePath + "/internal/runtimeidentity": true,
+			modulePath + "/internal/artifact/npm":          true,
+			modulePath + "/internal/core/domain":           true,
+			modulePath + "/internal/core/ports":            true,
+			modulePath + "/internal/runtimeidentity":       true,
+			modulePath + "/internal/inspection/sourcewire": true,
 		},
 		modulePath + "/internal/inspection/pypi": {
 			modulePath + "/internal/core/ports":      true,
