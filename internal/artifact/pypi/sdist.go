@@ -41,6 +41,7 @@ type SdistInspection struct {
 	DeclaredSHA256, ObservedSHA256                                string
 	BuildBackend, BuildConfigSHA256                               string
 	BuildRequirements, BuildRequirementSpecs, RuntimeRequirements []string
+	PythonSourceInventory                                         PythonSourceInventory
 }
 
 // InspectSdist validates a public PEP 517 .tar.gz source distribution without
@@ -67,6 +68,7 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 	var root string
 	var files, uncompressed int64
 	metadata := map[string][]byte{}
+	var sources []pythonSourceMember
 	for {
 		header, nextErr := archive.Next()
 		if errors.Is(nextErr, io.EOF) {
@@ -113,6 +115,13 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 					return SdistInspection{}, errors.New("sdist metadata is unreadable")
 				}
 				metadata[path.Base(name)] = body
+			} else if isPythonSourceMember(name) {
+				digest := sha256.New()
+				size, err := io.Copy(digest, archive)
+				if err != nil || size != header.Size {
+					return SdistInspection{}, errors.New("sdist source member is unreadable")
+				}
+				sources = append(sources, pythonSourceMember{name, size, hex.EncodeToString(digest.Sum(nil))})
 			}
 		default:
 			return SdistInspection{}, errors.New("sdist contains unsupported file type")
@@ -135,7 +144,14 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 		return SdistInspection{}, err
 	}
 	configDigest := sha256.Sum256(metadata["pyproject.toml"])
-	return SdistInspection{Project: project, Version: version, Filename: filename, DeclaredSHA256: declaredSHA256, ObservedSHA256: observed, BuildBackend: backend, BuildConfigSHA256: hex.EncodeToString(configDigest[:]), BuildRequirements: requirementNames(requirements), BuildRequirementSpecs: requirements, RuntimeRequirements: splitHeaders(pkgInfo["requires-dist"])}, nil
+	return SdistInspection{
+		Project: project, Version: version, Filename: filename,
+		DeclaredSHA256: declaredSHA256, ObservedSHA256: observed,
+		BuildBackend: backend, BuildConfigSHA256: hex.EncodeToString(configDigest[:]),
+		BuildRequirements: requirementNames(requirements), BuildRequirementSpecs: requirements,
+		RuntimeRequirements:   splitHeaders(pkgInfo["requires-dist"]),
+		PythonSourceInventory: summarizePythonSourceMembers(sources),
+	}, nil
 }
 
 func parseSdistFilename(filename string) (string, string, error) {

@@ -105,14 +105,18 @@ func (i *StaticInspector) inspect(ctx context.Context, artifact domain.AcquiredA
 		if artifactpypi.ChargeFilesFromContext(ctx, int64(len(info.Files))) != nil {
 			return nil, i.violation(ctx, artifact, "M5_WHEEL_RESOURCE_EXCEEDED", domain.InspectionDiagnosticResourceExceeded, domain.InspectionDiagnosticStageGraphUncompressed), nil
 		}
-		summary = fmt.Sprintf("PyPI wheel static inspection completed with %d RECORD entries.", len(info.Files))
+		inventory := info.PythonSourceInventory()
+		summary = fmt.Sprintf("PyPI wheel static inspection completed with %d RECORD entries. Python .py members=%d; source manifest SHA256=%s.",
+			len(info.Files), inventory.MemberCount, inventory.ManifestSHA256)
 		return info, i.complete(ctx, artifact, "pypi-wheel-static", summary), nil
 	case "sdist":
 		info, inspectErr := artifactpypi.InspectSdist(file, filename, declared, artifactpypi.DefaultSdistLimits())
 		if inspectErr != nil {
 			return nil, i.violation(ctx, artifact, "M5_SDIST_STATIC_INVALID", domain.InspectionDiagnosticStaticFinding, ""), nil
 		}
-		summary = "PyPI PEP 517 source distribution static inspection completed."
+		inventory := info.PythonSourceInventory
+		summary = fmt.Sprintf("PyPI PEP 517 source distribution static inspection completed. Python .py members=%d; source manifest SHA256=%s.",
+			inventory.MemberCount, inventory.ManifestSHA256)
 		return info, i.complete(ctx, artifact, "pypi-sdist-static", summary), nil
 	default:
 		return nil, domain.InspectionReport{}, errors.New("PyPI distribution variant is unsupported")
