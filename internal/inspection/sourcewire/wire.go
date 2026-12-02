@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	Schema       = "helox.source-scan/v3"
-	MessageLimit = 1 << 20
-	FindingLimit = 32
+	Schema          = "helox.source-scan/v3"
+	MessageLimit    = 1 << 20
+	MemberPathLimit = 4096
+	FindingLimit    = 32
 )
 
 type Status uint8
@@ -26,6 +27,7 @@ const (
 	ParserUnavailable
 	UnsupportedLanguage
 	OutputIncomplete
+	EncodingIncomplete
 )
 
 type Finding struct {

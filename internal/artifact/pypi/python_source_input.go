@@ -15,9 +15,11 @@ import (
 
 const (
 	pythonSourceMaxFileBytes = 20 << 20
-	pythonSourceMaxBytes     = 200 << 20
 	pythonSourceMaxFiles     = 10_000
 )
+
+// PythonSourceMaxInputBytes caps the raw source bytes per archive request.
+const PythonSourceMaxInputBytes = 200 << 20
 
 // PythonSourceFile contains owned archive-member bytes and their measured hash.
 type PythonSourceFile struct {
@@ -29,7 +31,7 @@ type PythonSourceFile struct {
 // ReadPythonSourceInput returns the selected raw .py members only after the
 // entire archive and the previously measured source inventory agree.
 func ReadPythonSourceInput(ctx context.Context, reader io.ReaderAt, artifact domain.AcquiredArtifact, filename string, target WheelTarget, limits WheelLimits, expected PythonSourceInventory, maxBytes int64) ([]PythonSourceFile, error) {
-	if ctx == nil || reader == nil || maxBytes < 0 || maxBytes > pythonSourceMaxBytes || expected.MemberCount < 0 ||
+	if ctx == nil || reader == nil || maxBytes < 0 || maxBytes > PythonSourceMaxInputBytes || expected.MemberCount < 0 ||
 		expected.MemberCount > pythonSourceMaxFiles || !validSHA256(expected.ManifestSHA256) {
 		return nil, errors.New("python source input requires a verified inventory and bounded selection")
 	}

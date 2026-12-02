@@ -18,6 +18,7 @@ const staticCheckProfileName = "pypi-static-archive-v1"
 type StaticInspector struct {
 	intakeRoot string
 	target     artifactpypi.WheelTarget
+	source     *pythonSourceInspection
 }
 
 func NewStaticInspector(intakeRoot string, target artifactpypi.WheelTarget) (*StaticInspector, error) {
@@ -28,12 +29,12 @@ func NewStaticInspector(intakeRoot string, target artifactpypi.WheelTarget) (*St
 }
 
 func (i *StaticInspector) Inspect(ctx context.Context, artifact domain.AcquiredArtifact) (domain.InspectionReport, error) {
-	_, report, err := i.inspect(ctx, artifact)
+	_, report, err := i.inspect(ctx, artifact, false)
 	return report, err
 }
 
 func (i *StaticInspector) InspectWheel(ctx context.Context, artifact domain.AcquiredArtifact) (artifactpypi.WheelInspection, domain.InspectionReport, error) {
-	inspection, report, err := i.inspect(ctx, artifact)
+	inspection, report, err := i.inspect(ctx, artifact, false)
 	if err != nil || (artifact.Identity().Variant() != "wheel" && artifact.Identity().Variant() != "derived-wheel") {
 		return artifactpypi.WheelInspection{}, report, err
 	}
@@ -51,7 +52,7 @@ func (i *StaticInspector) InspectWheel(ctx context.Context, artifact domain.Acqu
 }
 
 func (i *StaticInspector) InspectSdist(ctx context.Context, artifact domain.AcquiredArtifact) (artifactpypi.SdistInspection, error) {
-	inspection, _, err := i.inspect(ctx, artifact)
+	inspection, _, err := i.inspectArchive(ctx, artifact)
 	if err != nil || artifact.Identity().Variant() != "sdist" {
 		return artifactpypi.SdistInspection{}, err
 	}
@@ -62,7 +63,41 @@ func (i *StaticInspector) InspectSdist(ctx context.Context, artifact domain.Acqu
 	return sdist, nil
 }
 
-func (i *StaticInspector) inspect(ctx context.Context, artifact domain.AcquiredArtifact) (any, domain.InspectionReport, error) {
+func (i *StaticInspector) inspect(ctx context.Context, artifact domain.AcquiredArtifact, graphSdist bool) (any, domain.InspectionReport, error) {
+	inspection, archive, err := i.inspectArchive(ctx, artifact)
+	if err != nil {
+		return inspection, archive, err
+	}
+	if graphSdist && len(archive.Findings()) == 0 {
+		diagnostic, err := domain.NewInspectionDiagnostic(domain.InspectionDiagnosticSdistDynamicUnavailable, "")
+		if err != nil {
+			return nil, domain.InspectionReport{}, err
+		}
+		archive, err = domain.NewInspectionReportWithDiagnostic(archive.Execution(), archive.Findings(), archive.Evidence(), diagnostic)
+		if err != nil {
+			return nil, domain.InspectionReport{}, err
+		}
+	}
+	if i.source == nil {
+		return inspection, archive, nil
+	}
+	var content domain.InspectionReport
+	switch measured := inspection.(type) {
+	case artifactpypi.WheelInspection:
+		content, err = i.inspectSourceContent(ctx, artifact, measured.PythonSourceInventory())
+	case artifactpypi.SdistInspection:
+		content, err = i.inspectSourceContent(ctx, artifact, measured.PythonSourceInventory)
+	default:
+		content, err = i.source.report(artifact, domain.ExecutionNotExecuted, "S04_SOURCE_ARCHIVE_UNAVAILABLE", "Python source inspection requires a verified archive.", "")
+	}
+	if err != nil {
+		return nil, archive, err
+	}
+	combined, err := domain.NewCompositeInspectionReport([]domain.InspectionReport{archive, content})
+	return inspection, combined, err
+}
+
+func (i *StaticInspector) inspectArchive(ctx context.Context, artifact domain.AcquiredArtifact) (any, domain.InspectionReport, error) {
 	if ctx == nil || ctx.Err() != nil || i == nil {
 		return nil, domain.InspectionReport{}, errors.New("PyPI static inspection request is invalid")
 	}
@@ -243,7 +278,14 @@ func (i *StaticInspector) ExpectedChecks(ctx context.Context, artifact domain.Ac
 	}
 	id, _ := domain.NewCheckID("pypi-static-archive")
 	requirement, err := domain.NewCheckRequirement(id, kind, true, i.checkProfile(ctx))
-	return []domain.CheckRequirement{requirement}, err
+	if err != nil || i.source == nil {
+		return []domain.CheckRequirement{requirement}, err
+	}
+	source, err := domain.NewCheckRequirement(i.source.check, kind, true, i.source.profile)
+	if err != nil {
+		return nil, err
+	}
+	return []domain.CheckRequirement{requirement, source}, nil
 }
 
 // Controlled policy values and the root lane are configuration, not artifact

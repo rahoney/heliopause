@@ -135,7 +135,7 @@ func inspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 					continue
 				}
 				digest := sha256.New()
-				size, err := io.Copy(digest, archive)
+				size, err := io.Copy(digest, io.LimitReader(archive, header.Size))
 				if err != nil || size != header.Size {
 					return SdistInspection{}, errors.New("sdist source member is unreadable")
 				}
