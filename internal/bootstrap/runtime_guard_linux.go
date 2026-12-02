@@ -45,11 +45,12 @@ func newNPMArtifactInspector(ctx context.Context, intake string, executor *hostt
 	if !installed.Manifest().HasSourceScanner() {
 		return inspector, nil
 	}
-	supply, err := domain.NewSHA256Digest(runtimeidentity.SourceScannerArchiveSHA256)
+	image := installed.SourceScannerImage()
+	supply, err := domain.NewSHA256Digest(image.ArchiveSHA256)
 	if err != nil {
 		return nil, err
 	}
-	scan, err := sandbox.NewProtectedSourceScanner(executor, observer)
+	scan, err := sandbox.NewProtectedSourceScanner(executor, observer, image)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +62,7 @@ func installationAndHostChecks(ctx context.Context, root string) (checks []cli.D
 	if err != nil {
 		return []cli.DoctorCheck{{Name: "release-installation", Detail: "SELF_UPDATE_PROTECTED_RUNTIME_UNAVAILABLE"}}
 	}
-	var withScanner bool
+	var scanner runtimeidentity.SourceScannerImage
 	if lease != nil {
 		root = releaseinstall.SystemInstallRoot
 		defer func() {
@@ -73,10 +74,13 @@ func installationAndHostChecks(ctx context.Context, root string) (checks []cli.D
 		if err != nil {
 			return []cli.DoctorCheck{{Name: "release-installation", Detail: "SELF_UPDATE_PROTECTED_RUNTIME_UNAVAILABLE"}}
 		}
-		withScanner = installed.Manifest().HasSourceScanner()
+		scanner = installed.SourceScannerImage()
+		if installed.Manifest().HasSourceScanner() && !scanner.Valid() {
+			return []cli.DoctorCheck{{Name: "source-scanner-image", Detail: "SOURCE_SCANNER_IMAGE_UNAVAILABLE"}}
+		}
 	}
 	installation := releaseinstall.CheckInstallation(root)
-	return append([]cli.DoctorCheck{{Name: installation.Name, Healthy: installation.Healthy, Detail: installation.Detail}}, doctorHostChecks(ctx, withScanner)...)
+	return append([]cli.DoctorCheck{{Name: installation.Name, Healthy: installation.Healthy, Detail: installation.Detail}}, doctorHostChecks(ctx, scanner)...)
 }
 
 // TryProtectedHealth handles only the fixed inherited-channel operation.

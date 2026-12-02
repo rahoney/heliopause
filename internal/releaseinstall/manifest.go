@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"slices"
@@ -128,7 +129,34 @@ func (f ReleaseFile) IsPassivePayload() bool {
 }
 
 func (m ReleaseManifest) HasSourceScanner() bool {
-	return m.value.Schema == runtimeidentity.SourceScannerReleaseSchema
+	return m.value.hasSourceScanner()
+}
+
+func (m ReleaseManifest) SourceScannerArchive() (ReleaseFile, bool) {
+	if m.HasSourceScanner() {
+		for _, item := range m.value.Assets {
+			if item.Name == runtimeidentity.SourceScannerAssetName {
+				return ReleaseFile(item), true
+			}
+		}
+	}
+	return ReleaseFile{}, false
+}
+
+// SourceScannerImage measures the manifest-bound archive. Legacy v2 supplies
+// are already validated against a fixed immutable image by the manifest.
+func (m ReleaseManifest) SourceScannerImage(body []byte) (runtimeidentity.SourceScannerImage, error) {
+	file, found := m.SourceScannerArchive()
+	if !found {
+		return runtimeidentity.SourceScannerImage{}, errors.New("release lacks the source scanner archive")
+	}
+	if m.value.Schema == runtimeidentity.SourceScannerReleaseSchema {
+		if int64(len(body)) != file.Size || fmt.Sprintf("%x", sha256.Sum256(body)) != file.SHA256 {
+			return runtimeidentity.SourceScannerImage{}, errors.New("source scanner archive differs from its fixed release supply")
+		}
+		return runtimeidentity.LegacySourceScannerImage(), nil
+	}
+	return runtimeidentity.MeasureSourceScannerImage(body, file.SHA256, file.Size)
 }
 
 func (m ReleaseManifest) HasPipxRuntime() bool {
@@ -172,7 +200,7 @@ func (m ReleaseManifest) NativeUpdatePayloads() ([]ReleaseFile, error) {
 
 func parseManifest(body []byte) (manifest, error) {
 	var value manifest
-	if json.Unmarshal(body, &value) != nil || (value.Schema != manifestSchema && value.Schema != runtimeidentity.SourceScannerReleaseSchema) || !versionPattern.MatchString(value.Version) || !commitPattern.MatchString(value.SourceCommit) || value.WorkflowRun == "" || len(value.Assets) == 0 {
+	if json.Unmarshal(body, &value) != nil || (value.Schema != manifestSchema && !value.hasSourceScanner()) || !versionPattern.MatchString(value.Version) || !commitPattern.MatchString(value.SourceCommit) || value.WorkflowRun == "" || len(value.Assets) == 0 {
 		return manifest{}, errors.New("release manifest is invalid")
 	}
 	if !validRuntimeLock(value.RuntimeLock) || !validRecord(value.SBOM, sbomName) || !validRecord(value.RuntimeImages, runtimeImagesName) {
@@ -220,7 +248,7 @@ func ParseReleaseManifest(body []byte) (ReleaseManifest, error) {
 		runtimeidentity.SourceScannerNoticeName:   {"linux/amd64", "release-metadata"},
 		runtimeidentity.SourceScannerRelinkName:   {"linux/amd64", runtimeidentity.SourceScannerRelinkRole},
 	}
-	scannerRelease := value.Schema == runtimeidentity.SourceScannerReleaseSchema
+	scannerRelease := value.hasSourceScanner()
 	assetCount := len(value.Assets)
 	if !scannerRelease {
 		delete(want, runtimeidentity.SourceScannerAssetName)
@@ -248,11 +276,17 @@ func ParseReleaseManifest(body []byte) (ReleaseManifest, error) {
 		if item.Name == runtimeidentity.SandboxResponderAssetName && item.Size > runtimeidentity.SandboxResponderMaxBytes {
 			return ReleaseManifest{}, errors.New("sandbox responder exceeds its fixed supply")
 		}
-		if item.Name == runtimeidentity.SourceScannerAssetName && !runtimeidentity.MatchesSourceScannerArchive(item.SHA256, item.Size) {
-			return ReleaseManifest{}, errors.New("source scanner differs from its fixed release supply")
+		if value.Schema == runtimeidentity.SourceScannerReleaseSchema {
+			if item.Name == runtimeidentity.SourceScannerAssetName && !runtimeidentity.MatchesSourceScannerArchive(item.SHA256, item.Size) {
+				return ReleaseManifest{}, errors.New("source scanner differs from its fixed release supply")
+			}
+			if item.Name == runtimeidentity.SourceScannerNoticeName && !runtimeidentity.MatchesSourceScannerNotice(item.SHA256, item.Size) {
+				return ReleaseManifest{}, errors.New("source scanner notice differs from its fixed release supply")
+			}
 		}
-		if item.Name == runtimeidentity.SourceScannerNoticeName && !runtimeidentity.MatchesSourceScannerNotice(item.SHA256, item.Size) {
-			return ReleaseManifest{}, errors.New("source scanner notice differs from its fixed release supply")
+		if item.Name == runtimeidentity.SourceScannerAssetName && item.Size > runtimeidentity.SourceScannerArchiveMaxSize ||
+			item.Name == runtimeidentity.SourceScannerNoticeName && item.Size > runtimeidentity.SourceScannerNoticeMaxSize {
+			return ReleaseManifest{}, errors.New("source scanner archive or notice exceeds its size bound")
 		}
 		if item.Name == runtimeidentity.SourceScannerRelinkName && item.Size > runtimeidentity.SourceScannerRelinkMaxSize {
 			return ReleaseManifest{}, errors.New("source scanner relink asset exceeds its size bound")

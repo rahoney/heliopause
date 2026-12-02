@@ -286,6 +286,10 @@ type manifest struct {
 	Assets        []asset     `json:"assets"`
 }
 
+func (m manifest) hasSourceScanner() bool {
+	return m.Schema == runtimeidentity.SourceScannerReleaseSchema || m.Schema == runtimeidentity.ReleaseBoundSourceScannerSchema
+}
+
 type record struct {
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`
@@ -312,7 +316,7 @@ func readManifest(bundle string) (manifest, []byte, error) {
 		return manifest{}, nil, errors.New("release manifest is unavailable")
 	}
 	value, err := parseManifest(body)
-	if err == nil && value.Schema == runtimeidentity.SourceScannerReleaseSchema {
+	if err == nil && value.hasSourceScanner() {
 		_, err = ParseReleaseManifest(body)
 	}
 	return value, body, err
@@ -323,7 +327,7 @@ func selectFiles(value manifest, goos, goarch string) ([]asset, error) {
 	if goos == "linux" && goarch == "amd64" {
 		want["haa_gvisor_observer-linux-amd64"] = "gvisor-observer"
 		want["haa-network-policy-helper-linux-amd64"] = "network-policy-helper"
-		if value.Schema == runtimeidentity.SourceScannerReleaseSchema {
+		if value.hasSourceScanner() {
 			want[runtimeidentity.SourceScannerAssetName] = runtimeidentity.SourceScannerRole
 			want[runtimeidentity.SourceScannerNoticeName] = "release-metadata"
 		}
@@ -410,7 +414,18 @@ func verifyBundleFiles(bundle string, value manifest, selected []asset) error {
 		return errors.New("runtime image manifest binding is invalid")
 	}
 	for _, item := range selected {
-		if err := verifyRecord(filepath.Join(bundle, item.Name), record{Name: item.Name, SHA256: item.SHA256, Size: item.Size}); err != nil {
+		path := filepath.Join(bundle, item.Name)
+		if value.Schema == runtimeidentity.ReleaseBoundSourceScannerSchema && item.Name == runtimeidentity.SourceScannerAssetName {
+			body, err := runtimeidentity.ReadSourceScannerFile(path, item.Size)
+			if err != nil {
+				return err
+			}
+			if _, err := (ReleaseManifest{value: value}).SourceScannerImage(body); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := verifyRecord(path, record{Name: item.Name, SHA256: item.SHA256, Size: item.Size}); err != nil {
 			return errors.New("release asset binding is invalid")
 		}
 	}

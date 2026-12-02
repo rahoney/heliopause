@@ -342,6 +342,9 @@ func readBootstrapSet(ctx context.Context) (nativeBootstrapSet, error) {
 	if err := hashProtected(ctx, filepath.Join(bootstrapDirectory, "helox-release-manifest.json"), manifest.SHA256(), int64(len(body)), 0600); err != nil {
 		return set, err
 	}
+	if _, err := measureProtectedSourceScanner(ctx, bootstrapDirectory, manifest); err != nil {
+		return set, err
+	}
 	sbom, err := readProtected(ctx, filepath.Join(bootstrapDirectory, "helox-release-sbom.cdx.json"), 8<<20)
 	if err != nil {
 		return set, err

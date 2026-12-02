@@ -196,11 +196,11 @@ func TestCheckSourceScannerImageUsesExactReleaseIdentity(t *testing.T) {
 	f := newScannerFixture(t)
 	f.scanner.config = "sha256:" + runtimeidentity.SourceScannerConfigSHA256
 	f.scanner.layer = "sha256:" + runtimeidentity.SourceScannerLayerSHA256
-	if err := CheckSourceScannerImage(context.Background(), f); err != nil {
+	if err := CheckSourceScannerImage(context.Background(), f, runtimeidentity.LegacySourceScannerImage()); err != nil {
 		t.Fatal(err)
 	}
 	f.wrongLayer = true
-	if err := CheckSourceScannerImage(context.Background(), f); err == nil {
+	if err := CheckSourceScannerImage(context.Background(), f, runtimeidentity.LegacySourceScannerImage()); err == nil {
 		t.Fatal("a different root filesystem passed scanner readiness")
 	}
 	if !slices.Equal(f.order, []string{"image", "image"}) {
@@ -226,7 +226,7 @@ func TestProtectedSourceScannerUsesPinnedContainerdManifest(t *testing.T) {
 	f.scanner.manifest = "sha256:" + runtimeidentity.SourceScannerManifestSHA256
 	f.scanner.config = "sha256:" + runtimeidentity.SourceScannerConfigSHA256
 	f.scanner.layer = "sha256:" + runtimeidentity.SourceScannerLayerSHA256
-	if err := CheckSourceScannerImage(context.Background(), f); err != nil {
+	if err := CheckSourceScannerImage(context.Background(), f, runtimeidentity.LegacySourceScannerImage()); err != nil {
 		t.Fatal(err)
 	}
 	f.order = nil
@@ -281,5 +281,25 @@ func TestProtectedSourceScannerRejectsUnprovenReport(t *testing.T) {
 				t.Fatalf("unexpected execution and cleanup: %v", f.order)
 			}
 		})
+	}
+}
+
+func TestReleaseBoundScannerImageChecksSelectedConfigAndManifest(t *testing.T) {
+	for _, containerd := range []bool{false, true} {
+		f := newScannerFixture(t)
+		f.containerd = containerd
+		image := runtimeidentity.SourceScannerImage{
+			ArchiveSHA256:  strings.Repeat("d", 64),
+			ConfigSHA256:   strings.TrimPrefix(f.scanner.config, "sha256:"),
+			ManifestSHA256: strings.TrimPrefix(f.scanner.manifest, "sha256:"),
+			LayerSHA256:    strings.TrimPrefix(f.scanner.layer, "sha256:"),
+		}
+		if err := CheckSourceScannerImage(context.Background(), f, image); err != nil {
+			t.Fatal("selected release image was not ready", err)
+		}
+		image.LayerSHA256 = strings.Repeat("e", 64)
+		if err := CheckSourceScannerImage(context.Background(), f, image); err == nil {
+			t.Fatal("a different layer matched the selected release")
+		}
 	}
 }
