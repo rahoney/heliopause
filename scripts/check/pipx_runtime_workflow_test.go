@@ -105,6 +105,9 @@ func TestPipxCIClientLifetimeOrder(t *testing.T) {
 		"wrong-client": func(s string) string {
 			return strings.Replace(s, "haa_install_ci_client \"$RUNNER_TEMP/helox-pipx-graph-test\"", "haa_install_ci_client \"$RUNNER_TEMP/helox-sandbox-test\"", 1)
 		},
+		"dynamic-interruption-client": func(s string) string {
+			return strings.Replace(s, `CGO_ENABLED=0 go test -c -tags=realcorpus -o "$RUNNER_TEMP/helox-releaseinstall-test"`, `go test -c -tags=realcorpus -o "$RUNNER_TEMP/helox-releaseinstall-test"`, 1)
+		},
 		"missing-owning-helper": func(s string) string {
 			return strings.Replace(s, "          haa_start_policy_helper\n"+graph, graph, 1)
 		},
