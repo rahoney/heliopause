@@ -163,7 +163,7 @@ func validateBunRuntimeScript(contents string) []string {
 		"go run ./scripts/generate-runtime-lock.go -check",
 		`bun_url=$(jq -er '.bun_tool.archive.url' scripts/runtimes.lock.json)`,
 		`bun_size=$(jq -er '.bun_tool.archive.size' scripts/runtimes.lock.json)`,
-		`curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --max-filesize "$bun_size" --output "$bun_work/archive.zip" "$bun_url"`,
+		`curl --fail --show-error --silent --verbose --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --max-filesize "$bun_size" --write-out 'bun supply connection: remote_ip=%{remote_ip} name_lookup=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} redirects=%{num_redirects} http=%{http_code}\n' --output "$bun_work/archive.zip" "$bun_url" 2>"$bun_work/curl.stderr" || bun_curl_status=$?`,
 		`go run ./scripts/update-runtime materialize-bun --root "$PWD" --archive "$bun_work/archive.zip" --output "$bun_work/bun-linux-amd64" --notices-output "$bun_work/bun-NOTICE.txt"`,
 		"sudo -n mkdir -m 0755 -- /usr/lib/heliopause/versions/v1.0.0-bun-ci",
 		"if haa_ci_restore_responder_base v1.0.0-bun-ci; then",
