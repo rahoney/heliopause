@@ -56,6 +56,42 @@ func TestBunRuntimeSupplyAndActualConsumerBinding(t *testing.T) {
 	}
 }
 
+func TestBunCurlFailureDiagnosticKeepsTryingAddressWithoutHeaders(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("..", "ci-bun-runtime.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const open = "  awk '"
+	start := strings.Index(string(body), open)
+	if start < 0 {
+		t.Fatal("Bun curl diagnostic filter missing")
+	}
+	start += len(open)
+	end := strings.Index(string(body)[start:], `' "$bun_work/curl.stderr"`)
+	if end < 0 {
+		t.Fatal("Bun curl diagnostic filter terminator missing")
+	}
+	program := string(body)[start : start+end]
+	cmd := exec.Command("awk", program)
+	stderr := strings.Join([]string{
+		"* Host github.com was resolved.",
+		"* IPv4: 192.0.2.10",
+		"*   Trying 192.0.2.10:443...",
+		"* ipv4 connect timeout after 14900ms, move on!",
+		"> Authorization: Bearer private-token",
+		"< Location: https://example.invalid/?token=private-token",
+		"curl: (28) Failed to connect to github.com port 443 after 15003 ms: Timeout was reached",
+	}, "\n") + "\n"
+	cmd.Stdin = strings.NewReader(stderr)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatal(err, string(out))
+	}
+	if !strings.Contains(string(out), "*   Trying 192.0.2.10:443...") || !strings.Contains(string(out), "* ipv4 connect timeout after 14900ms, move on!") || !strings.Contains(string(out), "curl: (28)") || strings.Contains(string(out), "private-token") {
+		t.Fatal("Bun failure diagnostic dropped connection evidence or exposed headers", string(out))
+	}
+}
+
 func TestBunProgramGuardRequiresCompleteDistinctActualCohort(t *testing.T) {
 	start := strings.Index(bunProgramIntegrationBlock, "awk '\n")
 	end := strings.Index(bunProgramIntegrationBlock[start:], "\n' ") + start

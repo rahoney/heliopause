@@ -36,7 +36,7 @@ curl --fail --show-error --silent --verbose --location --proto '=https' --proto-
 if ((bun_curl_status)); then
   # Keep the first curl error and only the connection lines. Verbose HTTP
   # headers may contain a signed redirect URL, so never print the raw file.
-  awk '/^\* (Host [^ ]+ was resolved\.|IPv4:|IPv6:|Trying |Connected to |connect to |Failed to connect|Connection timed out)/ || /^curl: \([0-9]+\)/ { if (++count <= 24) print }' "$bun_work/curl.stderr" >&2 || :
+  awk '/^\* +(Host [^ ]+ was resolved\.|IPv4:|IPv6:|Trying |Connected to |connect to |Failed to connect|Connection timed out|ipv[46] connect timeout after)/ || /^curl: \([0-9]+\)/ { if (++count <= 24) print }' "$bun_work/curl.stderr" >&2 || :
   printf 'bun supply curl exit=%s proxy_present=%s\n' "$bun_curl_status" "$(if [[ -n ${HTTPS_PROXY-}${https_proxy-} ]]; then printf yes; else printf no; fi)" >&2
   curl -V >&2 || :
   exit "$bun_curl_status"
