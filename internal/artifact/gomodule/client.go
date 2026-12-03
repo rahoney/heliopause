@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/rahoney/heliopause/internal/artifact/publichttp"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 )
@@ -31,7 +33,7 @@ func NewPublicClient(intakeRoot string) (*Client, error) {
 
 // PublicHTTPClient deliberately has no proxy or redirect discovery.
 func PublicHTTPClient() *http.Client {
-	return &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 4, MaxIdleConnsPerHost: 2}}
+	return &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: nil, DialContext: publichttp.DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 4, MaxIdleConnsPerHost: 2}}
 }
 
 // Resolve is exact-only. Integrity declarations come from the frozen graph;
@@ -236,9 +238,9 @@ func (c *Client) read(ctx context.Context, endpoint string, limit int64) ([]byte
 		return nil, errors.New("go proxy request is invalid")
 	}
 	req.Header.Set("User-Agent", "helox/0")
-	response, err := c.http.Do(req)
+	response, err := publichttp.Do(c.http, req)
 	if err != nil {
-		return nil, errors.New("go proxy request failed")
+		return nil, fmt.Errorf("go proxy request failed: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || response.ContentLength > limit {
