@@ -1,0 +1,12 @@
+2026-12-03 KST local curl resolver-notification control
+
+Local binary: curl 8.5.0, Ubuntu package 8.5.0-2ubuntu10.16 (the #502 runner image lists the same package). This is a local control, not a replay of the hosted runner network.
+
+An LD_PRELOAD getaddrinfo shim intercepted only delay.test, waited until an absolute CLOCK_MONOTONIC deadline, then delegated to glibc getaddrinfo for 127.0.0.1. No listener was bound on TCP port 1. The command used curl -q --noproxy '*' --silent --show-error --connect-timeout 1 --max-time 3 -o /dev/null http://delay.test:1. The shim printed its actual DNS wait to stderr. No public network request was made.
+
+requested_dns_wait_us  measured_dns_wait_ms  curl_result
+850000                 850                   (7) Failed to connect to delay.test port 1 after 851 ms: Couldn't connect to server
+950000                 951                   (7) Failed to connect to delay.test port 1 after 952 ms: Couldn't connect to server
+990000                 991                   (7) Failed to connect to delay.test port 1 after 993 ms: Couldn't connect to server
+
+Interpretation: this Ubuntu libcurl build observed threaded DNS completion and attempted the loopback TCP connection with less than 10 ms of its 1 s connection budget remaining. An unconditional 180–250 ms DNS polling delay is therefore false for this path. This test does not reproduce #502 exit 28, identify its actual DNS latency, or distinguish its VM/edge path from a DNS delay followed by a silent TCP attempt. The /tmp shim source and .so were removed after the control.
