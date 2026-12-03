@@ -8,11 +8,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestCIRuntimeSupplyFailureRecoveryAndCache(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("hosted Linux supply fixture uses GNU timeout/stat/sha256sum")
+	}
 	for _, kind := range []string{"bun", "pnpm"} {
 		t.Run(kind+"-connect-then-success", func(t *testing.T) {
 			fixture := newRuntimeSupplyFixture(t, kind)
