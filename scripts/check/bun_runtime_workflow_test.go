@@ -57,7 +57,7 @@ func TestBunRuntimeSupplyAndActualConsumerBinding(t *testing.T) {
 }
 
 func TestBunCurlFailureDiagnosticKeepsTryingAddressWithoutHeaders(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("..", "ci-bun-runtime.sh"))
+	body, err := os.ReadFile(filepath.Join("..", "ci-runtime-supply.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestBunCurlFailureDiagnosticKeepsTryingAddressWithoutHeaders(t *testing.T) 
 		t.Fatal("Bun curl diagnostic filter missing")
 	}
 	start += len(open)
-	end := strings.Index(string(body)[start:], `' "$bun_work/curl.stderr"`)
+	end := strings.Index(string(body)[start:], `' "$work/curl.stderr"`)
 	if end < 0 {
 		t.Fatal("Bun curl diagnostic filter terminator missing")
 	}

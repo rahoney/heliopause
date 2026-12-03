@@ -29,19 +29,7 @@ bun_cleanup() {
 }
 trap bun_cleanup EXIT
 go run ./scripts/generate-runtime-lock.go -check
-bun_url=$(jq -er '.bun_tool.archive.url' scripts/runtimes.lock.json)
-bun_size=$(jq -er '.bun_tool.archive.size' scripts/runtimes.lock.json)
-bun_curl_status=0
-curl --fail --show-error --silent --verbose --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --max-filesize "$bun_size" --write-out 'bun supply connection: remote_ip=%{remote_ip} name_lookup=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} redirects=%{num_redirects} http=%{http_code}\n' --output "$bun_work/archive.zip" "$bun_url" 2>"$bun_work/curl.stderr" || bun_curl_status=$?
-if ((bun_curl_status)); then
-  # Keep the first curl error and only the connection lines. Verbose HTTP
-  # headers may contain a signed redirect URL, so never print the raw file.
-  awk '/^curl: \([0-9]+\)/ { if (!error_printed++) print; next } /^\* +(Host [^ ]+ was resolved\.|IPv4:|IPv6:|Trying |Connected to |connect to |Failed to connect|Connection timed out|ipv[46] connect timeout after)/ { if (++count <= 24) print }' "$bun_work/curl.stderr" >&2 || :
-  printf 'bun supply curl exit=%s proxy_present=%s\n' "$bun_curl_status" "$(if [[ -n ${HTTPS_PROXY-}${https_proxy-}${ALL_PROXY-}${all_proxy-} ]]; then printf yes; else printf no; fi)" >&2
-  curl -V >&2 || :
-  exit "$bun_curl_status"
-fi
-rm -- "$bun_work/curl.stderr"
+timeout --signal=TERM --kill-after=5s 120s bash scripts/ci-runtime-supply.sh bun "$bun_work/archive.zip"
 go run ./scripts/update-runtime materialize-bun --root "$PWD" --archive "$bun_work/archive.zip" --output "$bun_work/bun-linux-amd64" --notices-output "$bun_work/bun-NOTICE.txt"
 rm -- "$bun_work/archive.zip"
 sudo -n mkdir -m 0755 -- /usr/lib/heliopause/versions/v1.0.0-bun-ci

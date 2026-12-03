@@ -103,7 +103,7 @@ func TestIntegrationSuiteRunBodiesParse(t *testing.T) {
 			t.Fatalf("%v: %v: %s", workflowMap(raw)["name"], err, out)
 		}
 	}
-	if checked != 4 {
+	if checked != 5 {
 		t.Fatal("unexpected integration step count", checked)
 	}
 }
