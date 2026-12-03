@@ -41,11 +41,16 @@ type SdistInspection struct {
 	DeclaredSHA256, ObservedSHA256                                string
 	BuildBackend, BuildConfigSHA256                               string
 	BuildRequirements, BuildRequirementSpecs, RuntimeRequirements []string
+	PythonSourceInventory                                         PythonSourceInventory
 }
 
 // InspectSdist validates a public PEP 517 .tar.gz source distribution without
 // extracting it to the Host filesystem or invoking its build backend.
 func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits SdistLimits) (SdistInspection, error) {
+	return inspectSdist(reader, filename, declaredSHA256, limits, nil)
+}
+
+func inspectSdist(reader io.Reader, filename, declaredSHA256 string, limits SdistLimits, capture *pythonSourceCapture) (SdistInspection, error) {
 	if reader == nil || filename == "" || !validSHA256(declaredSHA256) || limits.MaxCompressed <= 0 || limits.MaxUncompressed <= 0 || limits.MaxFiles <= 0 || limits.MaxMetadata <= 0 {
 		return SdistInspection{}, errors.New("sdist intake input is invalid")
 	}
@@ -67,6 +72,8 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 	var root string
 	var files, uncompressed int64
 	metadata := map[string][]byte{}
+	var sources []pythonSourceMember
+	var hasPAX bool
 	for {
 		header, nextErr := archive.Next()
 		if errors.Is(nextErr, io.EOF) {
@@ -75,7 +82,12 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 		if nextErr != nil {
 			return SdistInspection{}, errors.New("sdist archive is invalid")
 		}
-		if header.Format != tar.FormatPAX {
+		switch header.Format {
+		case tar.FormatPAX:
+			hasPAX = true
+		case tar.FormatUSTAR:
+			// PAX uses ordinary USTAR headers for members without extensions.
+		default:
 			return SdistInspection{}, errors.New("sdist must use POSIX.1-2001 PAX tar format")
 		}
 		files++
@@ -113,10 +125,28 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 					return SdistInspection{}, errors.New("sdist metadata is unreadable")
 				}
 				metadata[path.Base(name)] = body
+			} else if isPythonSourceMember(name) {
+				if capture != nil {
+					member, err := capture.read(name, header.Size, archive)
+					if err != nil {
+						return SdistInspection{}, err
+					}
+					sources = append(sources, member)
+					continue
+				}
+				digest := sha256.New()
+				size, err := io.Copy(digest, io.LimitReader(archive, header.Size))
+				if err != nil || size != header.Size {
+					return SdistInspection{}, errors.New("sdist source member is unreadable")
+				}
+				sources = append(sources, pythonSourceMember{name, size, hex.EncodeToString(digest.Sum(nil))})
 			}
 		default:
 			return SdistInspection{}, errors.New("sdist contains unsupported file type")
 		}
+	}
+	if !hasPAX {
+		return SdistInspection{}, errors.New("sdist must use POSIX.1-2001 PAX tar format")
 	}
 	if root != project+"-"+version || len(metadata["PKG-INFO"]) == 0 || len(metadata["pyproject.toml"]) == 0 {
 		return SdistInspection{}, errors.New("sdist metadata does not match filename")
@@ -135,7 +165,14 @@ func InspectSdist(reader io.Reader, filename, declaredSHA256 string, limits Sdis
 		return SdistInspection{}, err
 	}
 	configDigest := sha256.Sum256(metadata["pyproject.toml"])
-	return SdistInspection{Project: project, Version: version, Filename: filename, DeclaredSHA256: declaredSHA256, ObservedSHA256: observed, BuildBackend: backend, BuildConfigSHA256: hex.EncodeToString(configDigest[:]), BuildRequirements: requirementNames(requirements), BuildRequirementSpecs: requirements, RuntimeRequirements: splitHeaders(pkgInfo["requires-dist"])}, nil
+	return SdistInspection{
+		Project: project, Version: version, Filename: filename,
+		DeclaredSHA256: declaredSHA256, ObservedSHA256: observed,
+		BuildBackend: backend, BuildConfigSHA256: hex.EncodeToString(configDigest[:]),
+		BuildRequirements: requirementNames(requirements), BuildRequirementSpecs: requirements,
+		RuntimeRequirements:   splitHeaders(pkgInfo["requires-dist"]),
+		PythonSourceInventory: summarizePythonSourceMembers(sources),
+	}, nil
 }
 
 func parseSdistFilename(filename string) (string, string, error) {

@@ -25,13 +25,15 @@ type InstalledRelease struct {
 	record   registration
 	manifest releaseinstall.ReleaseManifest
 	proof    []byte
+	scanner  runtimeidentity.SourceScannerImage
 }
 
-func (r InstalledRelease) Version() string                          { return r.record.Version }
-func (r InstalledRelease) ClientUID() uint32                        { return r.record.ClientUID }
-func (r InstalledRelease) ClientGID() uint32                        { return r.record.ClientGID }
-func (r InstalledRelease) Manifest() releaseinstall.ReleaseManifest { return r.manifest }
-func (r InstalledRelease) Proof() []byte                            { return append([]byte(nil), r.proof...) }
+func (r InstalledRelease) Version() string                                        { return r.record.Version }
+func (r InstalledRelease) ClientUID() uint32                                      { return r.record.ClientUID }
+func (r InstalledRelease) ClientGID() uint32                                      { return r.record.ClientGID }
+func (r InstalledRelease) Manifest() releaseinstall.ReleaseManifest               { return r.manifest }
+func (r InstalledRelease) SourceScannerImage() runtimeidentity.SourceScannerImage { return r.scanner }
+func (r InstalledRelease) Proof() []byte                                          { return append([]byte(nil), r.proof...) }
 func (r InstalledRelease) ClientPath() string {
 	if r.record.Schema != registrationSchema {
 		return ""
@@ -179,13 +181,38 @@ func readRecordedRelease(ctx context.Context, record registration) (InstalledRel
 	expected := releaseprovenance.Identity{Version: manifest.Version(), SourceCommit: manifest.SourceCommit(), WorkflowRun: manifest.WorkflowRun()}
 	for _, proof := range proofs {
 		if _, err := releaseprovenance.Verify(ctx, proof, expected, subjects); err == nil {
-			return InstalledRelease{record, manifest, append([]byte(nil), proof...)}, nil
+			scanner, err := measureProtectedSourceScanner(ctx, directory, manifest)
+			if err != nil {
+				return InstalledRelease{}, err
+			}
+			return InstalledRelease{record: record, manifest: manifest, proof: append([]byte(nil), proof...), scanner: scanner}, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return InstalledRelease{}, err
 		}
 	}
 	return InstalledRelease{}, ErrUntrusted
+}
+
+// The callers have authenticated the release and checked every payload digest
+// in a protected directory before selecting an image for the installation.
+func measureProtectedSourceScanner(ctx context.Context, directory string, manifest releaseinstall.ReleaseManifest) (runtimeidentity.SourceScannerImage, error) {
+	asset, present := manifest.SourceScannerArchive()
+	if !present {
+		return runtimeidentity.SourceScannerImage{}, nil
+	}
+	if runtimeidentity.MatchesSourceScannerArchive(asset.SHA256, asset.Size) {
+		return runtimeidentity.LegacySourceScannerImage(), nil
+	}
+	body, err := readProtected(ctx, filepath.Join(directory, asset.Name), asset.Size)
+	if err != nil {
+		return runtimeidentity.SourceScannerImage{}, err
+	}
+	image, err := manifest.SourceScannerImage(body)
+	if err != nil {
+		return runtimeidentity.SourceScannerImage{}, errors.Join(ErrUntrusted, err)
+	}
+	return image, nil
 }
 
 func readStoredProofs(ctx context.Context, digest string) ([][]byte, error) {

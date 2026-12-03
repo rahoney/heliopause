@@ -39,6 +39,10 @@ func TestInspectWheelValidatesIntegrityAndStaticSurface(t *testing.T) {
 	if inspection.Project != "packaging" || inspection.Version != "25.0" || len(inspection.Files) != 4 || inspection.ObservedSHA256 == "" {
 		t.Fatalf("inspection = %#v", inspection)
 	}
+	want := sha256.Sum256([]byte("helox.python-source-members/v1\n\"pkg/__init__.py\"\t14\t" + hex.EncodeToString(sum[:]) + "\n"))
+	if inventory := inspection.PythonSourceInventory(); inventory.MemberCount != 1 || inventory.ManifestSHA256 != hex.EncodeToString(want[:]) {
+		t.Fatalf("unexpected Python inventory: %+v", inventory)
+	}
 }
 
 func TestInspectWheelDerivesImportNameWhenMetadataOmitsIt(t *testing.T) {

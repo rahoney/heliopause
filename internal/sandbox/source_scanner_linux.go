@@ -46,8 +46,8 @@ type sourceScanner struct {
 // NewProtectedSourceScanner binds a preverified image identity to an installed
 // Host executor and its shared observer. The release owner must verify the
 // signed supply and load its image before connecting this scanner to an inspector.
-func NewProtectedSourceScanner(executor sourceScannerRunner, supervisor *ObserverSupervisor) (func(context.Context, io.Reader) ([]byte, error), error) {
-	if executor == nil || supervisor == nil || supervisor.observer == nil || supervisor.helper == nil {
+func NewProtectedSourceScanner(executor sourceScannerRunner, supervisor *ObserverSupervisor, image runtimeidentity.SourceScannerImage) (func(context.Context, io.Reader) ([]byte, error), error) {
+	if executor == nil || supervisor == nil || supervisor.observer == nil || supervisor.helper == nil || !image.Valid() {
 		return nil, errors.New("protected source scanner requires an exact supply and observer")
 	}
 	if key, owner := executor.DockerRecoveryLabel(); key == "" || owner == "" {
@@ -55,9 +55,9 @@ func NewProtectedSourceScanner(executor sourceScannerRunner, supervisor *Observe
 	}
 	scanner := &sourceScanner{
 		runner: executor, observer: supervisor.observer,
-		config:   "sha256:" + runtimeidentity.SourceScannerConfigSHA256,
-		manifest: "sha256:" + runtimeidentity.SourceScannerManifestSHA256,
-		layer:    "sha256:" + runtimeidentity.SourceScannerLayerSHA256,
+		config:   "sha256:" + image.ConfigSHA256,
+		manifest: "sha256:" + image.ManifestSHA256,
+		layer:    "sha256:" + image.LayerSHA256,
 	}
 	return scanner.run, nil
 }
@@ -76,10 +76,13 @@ func (c sourceScannerConfig) valid() bool {
 		slices.Equal(c.Env, []string{"LANG=C", "LC_ALL=C"})
 }
 
-// CheckSourceScannerImage verifies the loaded, fixed release image without starting it.
-func CheckSourceScannerImage(ctx context.Context, runner CommandRunner) error {
-	_, err := verifiedSourceScannerImage(ctx, runner, "sha256:"+runtimeidentity.SourceScannerConfigSHA256,
-		"sha256:"+runtimeidentity.SourceScannerManifestSHA256, "sha256:"+runtimeidentity.SourceScannerLayerSHA256)
+// CheckSourceScannerImage verifies the loaded image selected by a verified release.
+func CheckSourceScannerImage(ctx context.Context, runner CommandRunner, image runtimeidentity.SourceScannerImage) error {
+	if runner == nil || !image.Valid() {
+		return errors.New("protected source scanner image identity is unavailable")
+	}
+	_, err := verifiedSourceScannerImage(ctx, runner, "sha256:"+image.ConfigSHA256,
+		"sha256:"+image.ManifestSHA256, "sha256:"+image.LayerSHA256)
 	return err
 }
 

@@ -17,6 +17,7 @@ func TestM3RequiresCompletedDynamicCheckAndInterpretsDynamicFindings(t *testing.
 		{"clean", check(t, "npm-dynamic-lifecycle", domain.ExecutionCompleted, ""), "", domain.DecisionAllow},
 		{"unavailable", check(t, "npm-dynamic-lifecycle", domain.ExecutionIncomplete, "M3_DYNAMIC_OBSERVER_FAILED"), "", domain.DecisionManualReview},
 		{"network", check(t, "npm-dynamic-lifecycle", domain.ExecutionCompleted, ""), "M3_NETWORK_ATTEMPT", domain.DecisionManualReview},
+		{"python protected source is reviewable", check(t, "pypi-source-content", domain.ExecutionCompleted, ""), "S04_PYPI_SUSPICIOUS_SOURCE", domain.DecisionManualReview},
 		{"honeytoken", check(t, "npm-dynamic-lifecycle", domain.ExecutionCompleted, ""), "M3_HONEYTOKEN_ACCESS", domain.DecisionBlock},
 	}
 	for _, test := range tests {
@@ -77,7 +78,7 @@ func policyInput(t *testing.T, dynamic domain.CheckExecution, code string, sourc
 	}
 	runID, _ := domain.ParseRunID("run_aaaaaaaaaaaaaaaaaaaaaaaaaa")
 	requirements := []domain.CheckRequirement{}
-	for index, name := range []string{"npm-integrity", "npm-static-archive", "npm-dynamic-lifecycle"} {
+	for index, name := range []string{"npm-integrity", "npm-static-archive", dynamic.ID().String()} {
 		id, _ := domain.NewCheckID(name)
 		kind := domain.CheckInspection
 		if index == 0 {
@@ -126,6 +127,7 @@ func TestM3UsesStrongestFindingRegardlessOfReportOrder(t *testing.T) {
 		{"M3_UNEXPECTED_PROCESS", "M3_FILESYSTEM_VIOLATION"},
 		{"M3_NETWORK_ATTEMPT", "UNKNOWN_SECURITY_FINDING"},
 		{"S04_NPM_SUSPICIOUS_SOURCE", "M3_HONEYTOKEN_ACCESS"},
+		{"S04_PYPI_SUSPICIOUS_SOURCE", "M5_WHEEL_STATIC_INVALID"},
 	} {
 		for _, reverse := range []bool{false, true} {
 			ordered := codes

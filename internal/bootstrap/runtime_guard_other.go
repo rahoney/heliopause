@@ -9,6 +9,7 @@ import (
 	"github.com/rahoney/heliopause/internal/hosttool"
 	inspectionnpm "github.com/rahoney/heliopause/internal/inspection/npm"
 	"github.com/rahoney/heliopause/internal/releaseinstall"
+	"github.com/rahoney/heliopause/internal/runtimeidentity"
 	"github.com/rahoney/heliopause/internal/sandbox"
 )
 
@@ -20,7 +21,7 @@ func newNPMArtifactInspector(_ context.Context, intake string, _ *hosttool.Execu
 
 func installationAndHostChecks(ctx context.Context, root string) []cli.DoctorCheck {
 	installation := releaseinstall.CheckInstallation(root)
-	return append([]cli.DoctorCheck{{Name: installation.Name, Healthy: installation.Healthy, Detail: installation.Detail}}, doctorHostChecks(ctx, false)...)
+	return append([]cli.DoctorCheck{{Name: installation.Name, Healthy: installation.Healthy, Detail: installation.Detail}}, doctorHostChecks(ctx, runtimeidentity.SourceScannerImage{})...)
 }
 
 func TryProtectedHealth(context.Context, []string) (bool, error) { return false, nil }

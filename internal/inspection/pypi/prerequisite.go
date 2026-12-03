@@ -62,7 +62,7 @@ func (i *CompositeInspector) preparePrerequisites(ctx context.Context, graph dom
 			return nil, errors.New("inspection prerequisite target is not in the requested graph")
 		}
 		wheel, report, err := i.static.InspectWheel(ctx, input.Artifact)
-		if err != nil || hasBlockingFinding(report) || report.Execution().Status() != domain.ExecutionCompleted {
+		if err != nil || !staticReadyForExecution(report) {
 			return nil, errors.New("inspection prerequisite static validation is incomplete")
 		}
 		if _, err := artifactpypi.ValidateInspectionPrerequisite(wheel, originals, artifactpypi.ResourcePolicyFromContext(ctx)); err != nil {

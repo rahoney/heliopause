@@ -85,7 +85,7 @@ images를 준비한다. 최초 파일 준비는 `/usr/libexec/heliopause`의 기
 그 아래의 gVisor bundle을 먼저 배치하지 않는다. Runtime 설치 뒤 파일 준비를 반복하지
 않고 다음 등록 단계로 진행한다. 기존 runtime lock과 설치 신원 검증을 그대로 따른다.
 
-서명된 manifest v2에는 `source-scanner-v3-linux-amd64.tar`가 포함된다. 관리자는
+서명된 manifest v2·v3에는 `source-scanner-v3-linux-amd64.tar`가 포함된다. 관리자는
 `bootstrap-files`가 준비한 보호된 버전 디렉터리의 파일을 같은 Docker 엔진에 로드한다.
 
 ```sh
@@ -93,8 +93,8 @@ docker image load --input "/usr/lib/heliopause/versions/$version/source-scanner-
 ```
 
 `$version`은 독립 검증한 manifest의 버전이다. 등록 후 `doctor`의 `source-scanner-image`
-항목과 npm 명령은 Docker 저장 방식에 따라 고정 config ID 또는 같은 config와 layer에
-결합된 고정 manifest ID를 확인한다. 두 방식 모두 rootfs와 실행 설정을 대조한다. npm
+항목과 npm 명령은 해당 릴리스의 config ID 또는 같은 config와 layer에 결합된 Docker
+manifest ID를 확인한다. v3은 서명과 일치하는 검사기 archive에서 이 신원을 계산한다. 두 방식 모두 rootfs와 실행 설정을 대조한다. npm
 설치·업데이트의 필수 소스 검사에서 이미지가 없거나 신원이 다르면 설치를 진행할 수 없다.
 
 관리자는 exact unit의 daemon-reload/start와 실제 service identity/socket/cgroup를 확인한 뒤

@@ -8,11 +8,14 @@ use std::error::Error;
 use std::io::{self, Read, Write};
 use std::ops::Range;
 
+mod python_source;
+
 const SCHEMA: &str = "helox.source-scan/v3";
-const PROFILE: &str = env!(
+const NPM_PROFILE: &str = env!(
     "HELOX_SOURCE_GRAMMAR_PROFILE",
     "prepare the scanner build with prepare-build.py"
 );
+const PYTHON_PROFILE: &str = "python-source-rules-v1/ast-grep-0.51.3/python-grammar-1";
 const MAX_MESSAGE_BYTES: usize = 1 << 20;
 const MAX_SOURCE_BYTES: usize = 200 << 20;
 const MAX_FILE_BYTES: usize = 20 << 20;
@@ -20,6 +23,8 @@ const MAX_MEMBERS: usize = 10_000;
 const MAX_MEMBER_FINDINGS: usize = 32;
 const RULE_ID: &str = "JS_DECODE_TO_EVALUATION";
 const PATTERN: &str = "eval(atob($INPUT))";
+const PYTHON_RULE_ID: &str = "PYTHON_DECODE_TO_EVALUATION";
+const PYTHON_PATTERN: &str = "eval(base64.b64decode($INPUT))";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +42,7 @@ struct MemberFrame {
     size: usize,
 }
 
+#[cfg(test)]
 struct Member {
     subject: String,
     member: String,
@@ -45,12 +51,14 @@ struct Member {
 }
 
 #[repr(u8)]
+#[derive(Clone, Copy)]
 enum Status {
     Complete = 0,
     ParseIncomplete,
     ParserUnavailable,
     UnsupportedLanguage,
     OutputIncomplete,
+    EncodingIncomplete,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,49 +88,96 @@ fn valid_member(path: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
-fn member_key(run: &str, input: &Member) -> String {
+fn member_key(run: &str, input: &MemberFrame, body: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(b"helox.source-member/v3\0");
     for field in [run, &input.subject, &input.member, &input.language] {
         hash.update(field.as_bytes());
         hash.update(b"\0");
     }
-    hash.update(format!("{:x}", Sha256::digest(input.text.as_bytes())));
+    hash.update(format!("{:x}", Sha256::digest(body)));
     format!("{:x}", hash.finalize())
 }
 
-fn analyze(run: &str, input: Member, rules: &[(SupportLang, Pattern)]) -> ResultRow {
+type Rule = (SupportLang, &'static str, Pattern);
+
+fn language_for_tag(tag: &str) -> Option<SupportLang> {
+    match tag {
+        "javascript" => Some(SupportLang::JavaScript),
+        "typescript" => Some(SupportLang::TypeScript),
+        "tsx" => Some(SupportLang::Tsx),
+        "python" => Some(SupportLang::Python),
+        _ => None,
+    }
+}
+
+fn analyze(
+    run: &str,
+    input: MemberFrame,
+    language: Option<SupportLang>,
+    body: &[u8],
+    rules: &[Rule],
+) -> io::Result<ResultRow> {
     let mut row = ResultRow {
-        key: member_key(run, &input),
+        key: member_key(run, &input, body),
         status: Status::UnsupportedLanguage as u8,
         findings: Vec::new(),
     };
-    let language = match input.language.as_str() {
-        "javascript" => SupportLang::JavaScript,
-        "typescript" => SupportLang::TypeScript,
-        "tsx" => SupportLang::Tsx,
-        _ => return row,
+    if language == Some(SupportLang::Python) {
+        analyze_python(body, rules, &mut row);
+        return Ok(row);
+    }
+    let text = std::str::from_utf8(body)
+        .map_err(|_| io::Error::other("source scan member is not UTF-8"))?;
+    if let Some(language) = language {
+        analyze_text(text, language, rules, &mut row);
+    }
+    Ok(row)
+}
+
+fn analyze_python(body: &[u8], rules: &[Rule], row: &mut ResultRow) {
+    let Some(source) = python_source::PythonSource::decode(body, MAX_FILE_BYTES) else {
+        row.status = Status::EncodingIncomplete as u8;
+        return;
     };
-    let Some((_, rule)) = rules.iter().find(|(candidate, _)| *candidate == language) else {
-        row.status = Status::ParserUnavailable as u8;
-        return row;
+    if source.text.contains('\0') {
+        row.status = Status::ParseIncomplete as u8;
+        return;
+    }
+    analyze_text(&source.text, SupportLang::Python, rules, row);
+    let ranges: Vec<_> = row.findings.iter().map(|finding| finding.bytes.clone()).collect();
+    let Some(original) = source.original_ranges(&ranges) else {
+        row.status = Status::ParseIncomplete as u8;
+        row.findings.clear();
+        return;
     };
-    let Ok(document) = StrDoc::try_new(&input.text, language) else {
+    for (finding, bytes) in row.findings.iter_mut().zip(original) {
+        finding.bytes = bytes;
+    }
+}
+
+fn analyze_text(text: &str, language: SupportLang, rules: &[Rule], row: &mut ResultRow) {
+    let Some((_, rule_id, rule)) = rules.iter().find(|(candidate, _, _)| *candidate == language)
+    else {
         row.status = Status::ParserUnavailable as u8;
-        return row;
+        return;
+    };
+    let Ok(document) = StrDoc::try_new(text, language) else {
+        row.status = Status::ParserUnavailable as u8;
+        return;
     };
     let parsed = AstGrep::doc(document);
     let root = parsed.root();
     if root.get_inner_node().has_error() {
         row.status = Status::ParseIncomplete as u8;
-        return row;
+        return;
     }
     let mut matches = root.find_all(rule);
     row.findings = matches
         .by_ref()
         .take(MAX_MEMBER_FINDINGS)
         .map(|matched| Finding {
-            rule: RULE_ID.to_owned(),
+            rule: (*rule_id).to_owned(),
             bytes: matched.range(),
         })
         .collect();
@@ -131,7 +186,6 @@ fn analyze(run: &str, input: Member, rules: &[(SupportLang, Pattern)]) -> Result
     } else {
         Status::Complete as u8
     };
-    row
 }
 
 fn valid_run(value: &str) -> bool {
@@ -144,15 +198,22 @@ fn valid_run(value: &str) -> bool {
     })
 }
 
-fn rules() -> Result<Vec<(SupportLang, Pattern)>, Box<dyn Error>> {
-    Ok([
-        SupportLang::JavaScript,
-        SupportLang::TypeScript,
-        SupportLang::Tsx,
-    ]
-    .into_iter()
-    .map(|language| Pattern::try_new(PATTERN, language).map(|rule| (language, rule)))
-    .collect::<Result<Vec<_>, _>>()?)
+fn rules(profile: &str) -> Result<Vec<Rule>, Box<dyn Error>> {
+    let definitions: &[_] = if profile == PYTHON_PROFILE {
+        &[(SupportLang::Python, PYTHON_RULE_ID, PYTHON_PATTERN)]
+    } else {
+        &[
+            (SupportLang::JavaScript, RULE_ID, PATTERN),
+            (SupportLang::TypeScript, RULE_ID, PATTERN),
+            (SupportLang::Tsx, RULE_ID, PATTERN),
+        ]
+    };
+    Ok(definitions
+        .iter()
+        .map(|&(language, id, pattern)| {
+            Pattern::try_new(pattern, language).map(|rule| (language, id, rule))
+        })
+        .collect::<Result<Vec<_>, _>>()?)
 }
 
 fn frame<T: serde::de::DeserializeOwned>(input: &mut impl Read) -> io::Result<Option<T>> {
@@ -180,16 +241,11 @@ fn scan_stream(mut input: impl Read) -> Result<Vec<u8>, Box<dyn Error>> {
     if request.schema != SCHEMA || !valid_run(&request.run) {
         return Err(io::Error::other("invalid source scan request").into());
     }
-    let rules = rules()?;
     let mut serialized = ReportBuffer(Vec::new());
     let mut remaining = MAX_SOURCE_BYTES;
     let mut keys = BTreeSet::new();
-    write!(
-        serialized,
-        "{{\"schema\":\"{SCHEMA}\",\"profile\":\"{PROFILE}\",\"run\":"
-    )?;
-    serde_json::to_writer(&mut serialized, &request.run)?;
-    serialized.write_all(b",\"members\":[")?;
+    let mut report_profile = None;
+    let mut query_rules = Vec::new();
     while let Some(member) = frame::<MemberFrame>(&mut input)? {
         if !valid_digest(&member.subject)
             || !valid_member(&member.member)
@@ -201,24 +257,33 @@ fn scan_stream(mut input: impl Read) -> Result<Vec<u8>, Box<dyn Error>> {
         {
             return Err(io::Error::other("invalid or duplicate scan member").into());
         }
+        let language = language_for_tag(&member.language);
+        let member_profile = if language == Some(SupportLang::Python) {
+            PYTHON_PROFILE
+        } else {
+            NPM_PROFILE
+        };
+        // The caller independently checks the profile against its verified
+        // inventory. A single v3 report describes exactly one profile.
+        if let Some(profile) = report_profile {
+            if profile != member_profile {
+                return Err(io::Error::other("source scan members mix report profiles").into());
+            }
+            serialized.write_all(b",")?;
+        } else {
+            report_profile = Some(member_profile);
+            query_rules = rules(member_profile)?;
+            write!(
+                serialized,
+                "{{\"schema\":\"{SCHEMA}\",\"profile\":\"{member_profile}\",\"run\":"
+            )?;
+            serde_json::to_writer(&mut serialized, &request.run)?;
+            serialized.write_all(b",\"members\":[")?;
+        }
         remaining -= member.size;
         let mut body = vec![0; member.size];
         input.read_exact(&mut body)?;
-        let text = String::from_utf8(body)
-            .map_err(|_| io::Error::other("source scan member is not UTF-8"))?;
-        let row = analyze(
-            &request.run,
-            Member {
-                subject: member.subject,
-                member: member.member,
-                language: member.language,
-                text,
-            },
-            &rules,
-        );
-        if keys.len() != 1 {
-            serialized.write_all(b",")?;
-        }
+        let row = analyze(&request.run, member, language, &body, &query_rules)?;
         serde_json::to_writer(&mut serialized, &row)?;
     }
     if keys.is_empty() || input.read(&mut [0])? != 0 {
@@ -261,6 +326,7 @@ mod tests {
 
     #[derive(Deserialize)]
     struct TestReport {
+        profile: String,
         members: Vec<ResultRow>,
     }
 
@@ -281,12 +347,13 @@ mod tests {
         }
     }
 
+    fn write_frame(out: &mut Vec<u8>, value: serde_json::Value) {
+        let raw = serde_json::to_vec(&value).unwrap();
+        out.extend_from_slice(&(raw.len() as u32).to_be_bytes());
+        out.extend_from_slice(&raw);
+    }
+
     fn envelope(batch: Batch) -> Vec<u8> {
-        fn write_frame(out: &mut Vec<u8>, value: serde_json::Value) {
-            let raw = serde_json::to_vec(&value).unwrap();
-            out.extend_from_slice(&(raw.len() as u32).to_be_bytes());
-            out.extend_from_slice(&raw);
-        }
         let mut payload = Vec::new();
         write_frame(
             &mut payload,
@@ -310,6 +377,100 @@ mod tests {
         Ok(serde_json::from_slice(&scan_stream(
             envelope(batch).as_slice(),
         )?)?)
+    }
+
+    #[test]
+    fn python_report_keeps_original_bytes_and_distinguishes_incomplete_encoding() {
+        let run = "run_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let subject = "a".repeat(64);
+        let samples: &[(&str, &[u8], Status)] = &[
+            (
+                "found.py",
+                b"# coding: latin-1\r\nlabel = 'caf\xe9'\r\nvalue = eval(base64.b64decode(DATA))\r\n",
+                Status::Complete,
+            ),
+            ("unknown.py", b"# coding: cp1252\nvalue = 1\n", Status::EncodingIncomplete),
+            ("invalid.py", b"def broken(:\n", Status::ParseIncomplete),
+            ("nul.py", b"value = 1\x00\n", Status::ParseIncomplete),
+            ("control.py", b"base64.b64decode(DATA)\n", Status::Complete),
+        ];
+        let mut input = Vec::new();
+        write_frame(&mut input, serde_json::json!({"schema": SCHEMA, "run": run}));
+        for &(path, body, _) in samples {
+            write_frame(
+                &mut input,
+                serde_json::json!({"subject": subject, "member": path, "language": "python", "size": body.len()}),
+            );
+            input.extend_from_slice(body);
+        }
+        input.extend_from_slice(&[0; 4]);
+        let output = scan_stream(&input[..]).unwrap();
+        let report: TestReport = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report.profile, PYTHON_PROFILE);
+        assert_eq!(report.members.len(), samples.len());
+        for ((path, body, status), row) in samples.iter().zip(&report.members) {
+            let raw_digest = format!("{:x}", Sha256::digest(body));
+            let binding = ["helox.source-member/v3", run, &subject, path, "python", &raw_digest];
+            let expected = format!("{:x}", Sha256::digest(binding.join("\0")));
+            assert_eq!(row.key, expected);
+            assert_eq!(row.status, *status as u8, "{path}");
+            if *path == "found.py" {
+                assert_eq!(row.findings.len(), 1);
+                assert_eq!(row.findings[0].rule, PYTHON_RULE_ID);
+                assert_eq!(&body[row.findings[0].bytes.clone()], b"eval(base64.b64decode(DATA))");
+            } else {
+                assert!(row.findings.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn selects_one_profile_for_each_request() {
+        assert!(rules(NPM_PROFILE).unwrap().iter().all(|rule| rule.1 == RULE_ID));
+        assert_eq!(rules(PYTHON_PROFILE).unwrap().iter().map(|rule| rule.1).collect::<Vec<_>>(), [PYTHON_RULE_ID]);
+        let mut npm = batch("javascript", "const x = 1;");
+        for language in ["typescript", "tsx"] {
+            let mut member = batch(language, "export const x: number = 1;").members.remove(0);
+            member.member = format!("index.{language}");
+            npm.members.push(member);
+        }
+        let report = scan(npm).unwrap();
+        assert_eq!(report.profile, NPM_PROFILE);
+        assert_eq!(report.members.len(), 3);
+        assert!(
+            report.members.iter().all(|row| row.status == Status::Complete as u8)
+        );
+
+        let report = scan(batch("python", "value = 1")).unwrap();
+        assert_eq!(report.profile, PYTHON_PROFILE);
+        assert_eq!(report.members[0].status, Status::Complete as u8);
+
+        for (first, second) in [
+            ("javascript", "python"),
+            ("python", "typescript"),
+            ("python", "unknown"),
+        ] {
+            let mut mixed = batch(first, "");
+            let mut other = batch(second, "").members.remove(0);
+            other.member = "second".to_owned();
+            mixed.members.push(other);
+            let error = scan_stream(envelope(mixed).as_slice()).unwrap_err();
+            assert!(error.to_string().contains("mix report profiles"));
+        }
+    }
+
+    #[test]
+    fn parses_starred_python_tuple_values_and_rejects_malformed_double_star() {
+        for text in [
+            "def fixture():\n    return *[1] * 3, *values\n",
+            "head, *tail = endpoint, *[]\n",
+            "def fixture():\n    return head, *([None] * 4)\n",
+        ] {
+            let report = scan(batch("python", text)).unwrap();
+            assert_eq!(report.members[0].status, Status::Complete as u8, "{text}");
+        }
+        let report = scan(batch("python", "def fixture():\n    return **values,\n")).unwrap();
+        assert_eq!(report.members[0].status, Status::ParseIncomplete as u8);
     }
 
     #[test]

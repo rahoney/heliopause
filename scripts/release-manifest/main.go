@@ -257,7 +257,7 @@ func buildRelease(version, commit, workflowRun, runtimeLockPath, sbomPath, runti
 		Assets:        assets,
 	}
 	if withScanner {
-		manifest.Schema = runtimeidentity.SourceScannerReleaseSchema
+		manifest.Schema = scannerManifestSchema(assets)
 	}
 	body, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -336,7 +336,7 @@ func collectAssets(paths []string, withScanner bool) ([]releaseAsset, string, er
 		if !known || seen[name] {
 			return nil, "", errors.New("release asset name is invalid or duplicate")
 		}
-		record, err := fileRecord(path)
+		record, err := releaseAssetRecord(path, name)
 		if err != nil {
 			return nil, "", fmt.Errorf("read release asset %s: %w", name, err)
 		}
@@ -344,12 +344,6 @@ func collectAssets(paths []string, withScanner bool) ([]releaseAsset, string, er
 		assets = append(assets, releaseAsset{Name: record.Name, Platform: identity.platform, Role: identity.role, SHA256: record.SHA256, Size: record.Size})
 		if name == "helox-linux-amd64" {
 			primary = path
-		}
-		if name == runtimeidentity.SourceScannerAssetName && !runtimeidentity.MatchesSourceScannerArchive(record.SHA256, record.Size) {
-			return nil, "", errors.New("source scanner archive differs from its fixed release supply")
-		}
-		if name == runtimeidentity.SourceScannerNoticeName && !runtimeidentity.MatchesSourceScannerNotice(record.SHA256, record.Size) {
-			return nil, "", errors.New("source scanner notice differs from its fixed release supply")
 		}
 		if name == runtimeidentity.SourceScannerRelinkName && record.Size > runtimeidentity.SourceScannerRelinkMaxSize {
 			return nil, "", errors.New("source scanner relink asset exceeds its size bound")
@@ -467,6 +461,38 @@ func writeSBOM(path, version, commit, binary, pnpmVersion, bunVersion string, di
 		return err
 	}
 	return writeNewFile(path, append(body, '\n'))
+}
+
+func scannerManifestSchema(assets []releaseAsset) string {
+	for _, item := range assets {
+		if item.Name == runtimeidentity.SourceScannerAssetName && !runtimeidentity.MatchesSourceScannerArchive(item.SHA256, item.Size) ||
+			item.Name == runtimeidentity.SourceScannerNoticeName && !runtimeidentity.MatchesSourceScannerNotice(item.SHA256, item.Size) {
+			return runtimeidentity.ReleaseBoundSourceScannerSchema
+		}
+	}
+	return runtimeidentity.SourceScannerReleaseSchema
+}
+
+func releaseAssetRecord(path, name string) (releaseRecord, error) {
+	limit := int64(runtimeidentity.SourceScannerArchiveMaxSize)
+	switch name {
+	case runtimeidentity.SourceScannerNoticeName:
+		limit = runtimeidentity.SourceScannerNoticeMaxSize
+	case runtimeidentity.SourceScannerAssetName:
+	default:
+		return fileRecord(path)
+	}
+	body, err := runtimeidentity.ReadSourceScannerFile(path, limit)
+	if err != nil {
+		return releaseRecord{}, err
+	}
+	record := releaseRecord{Name: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Size: int64(len(body))}
+	if name == runtimeidentity.SourceScannerAssetName && !runtimeidentity.MatchesSourceScannerArchive(record.SHA256, record.Size) {
+		if _, err := runtimeidentity.MeasureSourceScannerImage(body, record.SHA256, record.Size); err != nil {
+			return releaseRecord{}, err
+		}
+	}
+	return record, nil
 }
 
 func fileRecord(path string) (releaseRecord, error) {

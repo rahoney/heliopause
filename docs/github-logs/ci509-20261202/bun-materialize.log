@@ -1,0 +1,5 @@
+{"schema":"helox.bun-native-asset/v1","asset":"bun-linux-amd64","version":"1.4.4","sha256":"10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235","size":107308936,"notices_sha256":"a0f11e407b59d3441f1bc0319fc705f1df0284caf64070f6ddbdfc0add228980"}
+107308936 /tmp/haa-ci502-bun.sfa7kxe6/bun-linux-amd64
+14877 /tmp/haa-ci502-bun.sfa7kxe6/bun-NOTICE.txt
+10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235  /tmp/haa-ci502-bun.sfa7kxe6/bun-linux-amd64
+a0f11e407b59d3441f1bc0319fc705f1df0284caf64070f6ddbdfc0add228980  /tmp/haa-ci502-bun.sfa7kxe6/bun-NOTICE.txt

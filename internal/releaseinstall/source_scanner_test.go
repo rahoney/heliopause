@@ -1,11 +1,15 @@
 package releaseinstall
 
 import (
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/rahoney/heliopause/internal/runtimeidentity"
+	"github.com/rahoney/heliopause/internal/testutil/releasefixture"
 )
 
 func sourceScannerManifestFixture(t *testing.T) manifest {
@@ -100,4 +104,122 @@ func TestSourceScannerReleaseRequiresExactPassiveAsset(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReleaseBoundScannerInstallRotateAndRollback(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	destination := filepath.Join(root, "installed")
+	installer, err := newInstaller(allowVerifier{}, "linux", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := writeScannerBundle(t, root, "v0.1.1-rc.11", releasefixture.ScannerWorker(1))
+	next := writeScannerBundle(t, root, "v0.1.1-rc.12", releasefixture.ScannerWorker(2))
+	bad := writeScannerBundle(t, root, "v0.1.1-rc.13", []byte("invalid worker even with a matching manifest digest"))
+	oldResult, err := installer.Install(ctx, Request{old, destination})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextResult, err := installer.Install(ctx, Request{next, destination})
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := func(result Result) string { return filepath.Join(destination, "versions", result.Version) }
+	current := func() string {
+		t.Helper()
+		path, err := os.Readlink(nextResult.ActivePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(destination, path)
+	}
+	if _, err := installer.Install(ctx, Request{bad, destination}); err == nil || current() != installed(nextResult) {
+		t.Fatal("invalid scanner in a declared bundle moved the current pointer", err)
+	}
+	oldImage := scannerFromBundle(t, installed(oldResult))
+	nextImage := scannerFromBundle(t, installed(nextResult))
+	if oldImage == nextImage {
+		t.Fatal("two verified releases share the same scanner identity")
+	}
+	if _, err := installer.ActivateExisting(ctx, Request{installed(oldResult), destination}); err != nil || current() != installed(oldResult) || scannerFromBundle(t, current()) != oldImage {
+		t.Fatal("rollback did not recover the old scanner binding", err)
+	}
+	for _, name := range []string{runtimeidentity.SourceScannerAssetName, runtimeidentity.SourceScannerNoticeName} {
+		info, err := os.Stat(filepath.Join(installed(oldResult), name))
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("scanner payload is missing or executable", err)
+		}
+	}
+	archive := filepath.Join(installed(nextResult), runtimeidentity.SourceScannerAssetName)
+	previous, err := os.ReadFile(filepath.Join(installed(oldResult), runtimeidentity.SourceScannerAssetName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, previous, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installer.ActivateExisting(ctx, Request{installed(nextResult), destination}); err == nil || current() != installed(oldResult) {
+		t.Fatal("substituted retained scanner passed reactivation", err)
+	}
+}
+
+func writeScannerBundle(t *testing.T, root, version string, worker []byte) string {
+	t.Helper()
+	archive, err := releasefixture.ScannerArchive(worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := sourceScannerManifestFixture(t)
+	value.Schema, value.Version = runtimeidentity.ReleaseBoundSourceScannerSchema, version
+	bundle := filepath.Join(root, version)
+	if err := os.Mkdir(bundle, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, body []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bundle, name), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, file := range value.Assets {
+		body := []byte("unexecuted fixture " + file.Name)
+		if file.Name == runtimeidentity.SourceScannerAssetName {
+			body = archive
+		}
+		write(file.Name, body)
+		value.Assets[i].Size, value.Assets[i].SHA256 = int64(len(body)), digest(body)
+	}
+	for _, data := range []*record{&value.SBOM, &value.RuntimeImages} {
+		body := []byte("test data " + data.Name)
+		write(data.Name, body)
+		*data = fileRecord(data.Name, body)
+	}
+	body, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(manifestName, body)
+	return bundle
+}
+
+func scannerFromBundle(t *testing.T, directory string) runtimeidentity.SourceScannerImage {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(directory, manifestName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ParseReleaseManifest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(directory, runtimeidentity.SourceScannerAssetName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := m.SourceScannerImage(body)
+	if err != nil || !image.Valid() {
+		t.Fatal("no scanner identity for the installed fixture", err)
+	}
+	return image
 }

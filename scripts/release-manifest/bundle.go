@@ -42,14 +42,14 @@ func manifestRecords(root, version, commit, workflow string) ([]releaseRecord, e
 	var value releaseManifest
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&value) != nil || decoder.Decode(&struct{}{}) != io.EOF || (value.Schema != manifestSchema && value.Schema != runtimeidentity.SourceScannerReleaseSchema) || value.Version != version || value.SourceCommit != commit || value.WorkflowRun != workflow {
+	if decoder.Decode(&value) != nil || decoder.Decode(&struct{}{}) != io.EOF || (value.Schema != manifestSchema && value.Schema != runtimeidentity.SourceScannerReleaseSchema && value.Schema != runtimeidentity.ReleaseBoundSourceScannerSchema) || value.Version != version || value.SourceCommit != commit || value.WorkflowRun != workflow {
 		return nil, errors.New("manifest does not bind the requested version/source/run")
 	}
 	digest, decodeErr := hex.DecodeString(value.RuntimeLock.SHA256)
 	if value.SBOM.Name != sbomFileName || value.RuntimeImages.Name != imageFileName || value.SBOM.Size <= 0 || value.RuntimeImages.Size <= 0 || decodeErr != nil || len(digest) != 32 || strings.ToLower(value.RuntimeLock.SHA256) != value.RuntimeLock.SHA256 || !commitID.MatchString(value.RuntimeLock.GVisorCommit) || value.RuntimeLock.GVisorRelease == "" {
 		return nil, errors.New("manifest metadata binding is invalid")
 	}
-	withScanner := value.Schema == runtimeidentity.SourceScannerReleaseSchema
+	withScanner := value.Schema != manifestSchema
 	specs := assetSpecs(withScanner)
 	seen := map[string]bool{}
 	paths := make([]string, 0, len(value.Assets))
@@ -64,6 +64,9 @@ func manifestRecords(root, version, commit, workflow string) ([]releaseRecord, e
 	actual, _, err := collectAssets(paths, withScanner)
 	if err != nil {
 		return nil, err
+	}
+	if withScanner && value.Schema != scannerManifestSchema(actual) {
+		return nil, errors.New("manifest source scanner schema differs from the verified bundle")
 	}
 	declared := append([]releaseAsset(nil), value.Assets...)
 	sort.Slice(declared, func(i, j int) bool { return declared[i].Name < declared[j].Name })
