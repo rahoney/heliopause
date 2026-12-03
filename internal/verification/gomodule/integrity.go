@@ -19,6 +19,7 @@ import (
 	"golang.org/x/mod/sumdb"
 
 	artifactgo "github.com/rahoney/heliopause/internal/artifact/gomodule"
+	"github.com/rahoney/heliopause/internal/artifact/publichttp"
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
 
@@ -156,7 +157,7 @@ func (o *databaseOps) ReadRemote(relative string) ([]byte, error) {
 	if err != nil {
 		return nil, o.remoteFailure(stage+"-request", "invalid_request", 0)
 	}
-	response, err := o.http.Do(req)
+	response, err := publichttp.Do(o.http, req)
 	if err != nil {
 		return nil, o.remoteFailure(stage+"-request", remoteErrorCategory(err), 0)
 	}
@@ -232,6 +233,10 @@ func remoteErrorCategory(err error) string {
 	}
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
+		return "dns"
+	}
+	var requestFailure *publichttp.RequestError
+	if errors.As(err, &requestFailure) && strings.HasPrefix(requestFailure.LastKind(), "dns_") {
 		return "dns"
 	}
 	return "transport"

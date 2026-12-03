@@ -109,6 +109,26 @@ func TestValidateCurrentImportsScopesGitHubAdapterEdges(t *testing.T) {
 	}
 }
 
+func TestPublicHTTPImportIsScopedToPublicArtifactConsumers(t *testing.T) {
+	const modulePath = "example.test/project"
+	helper := modulePath + "/internal/artifact/publichttp"
+	for _, owner := range []string{
+		"internal/artifact/githubrelease", "internal/artifact/npm", "internal/artifact/pypi",
+		"internal/artifact/gomodule", "internal/artifact/cargo", "internal/artifact/terraformprovider",
+		"internal/verification/gomodule",
+	} {
+		if findings := validateCurrentImports(modulePath, []packageMetadata{{ImportPath: modulePath + "/" + owner, Imports: []string{helper}}}); len(findings) != 0 {
+			t.Fatalf("%s cannot use public HTTP boundary: %v", owner, findings)
+		}
+	}
+	for _, owner := range []string{"internal/core/domain", "internal/application", "internal/promotion"} {
+		findings := validateCurrentImports(modulePath, []packageMetadata{{ImportPath: modulePath + "/" + owner, Imports: []string{helper}}})
+		if len(findings) != 1 || !strings.Contains(findings[0], "disallowed product package "+helper) {
+			t.Fatalf("%s gained an unreviewed HTTP dependency: %v", owner, findings)
+		}
+	}
+}
+
 func TestPipxReleaseInspectionParserEdgesRemainScoped(t *testing.T) {
 	const modulePath = "example.test/project"
 	for _, dependency := range []string{"internal/artifact/pypi", "internal/runtimeidentity"} {
