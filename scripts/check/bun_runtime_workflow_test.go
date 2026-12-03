@@ -73,15 +73,19 @@ func TestBunCurlFailureDiagnosticKeepsTryingAddressWithoutHeaders(t *testing.T) 
 	}
 	program := string(body)[start : start+end]
 	cmd := exec.Command("awk", program)
-	stderr := strings.Join([]string{
+	lines := []string{
 		"* Host github.com was resolved.",
 		"* IPv4: 192.0.2.10",
 		"*   Trying 192.0.2.10:443...",
 		"* ipv4 connect timeout after 14900ms, move on!",
 		"> Authorization: Bearer private-token",
 		"< Location: https://example.invalid/?token=private-token",
-		"curl: (28) Failed to connect to github.com port 443 after 15003 ms: Timeout was reached",
-	}, "\n") + "\n"
+	}
+	for i := 0; i < 25; i++ {
+		lines = append(lines, "*   Trying 192.0.2.11:443...")
+	}
+	lines = append(lines, "curl: (28) Failed to connect to github.com port 443 after 15003 ms: Timeout was reached")
+	stderr := strings.Join(lines, "\n") + "\n"
 	cmd.Stdin = strings.NewReader(stderr)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
