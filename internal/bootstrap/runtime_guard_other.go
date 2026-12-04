@@ -5,9 +5,11 @@ package bootstrap
 import (
 	"context"
 
+	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/cli"
 	"github.com/rahoney/heliopause/internal/hosttool"
 	inspectionnpm "github.com/rahoney/heliopause/internal/inspection/npm"
+	inspectionpypi "github.com/rahoney/heliopause/internal/inspection/pypi"
 	"github.com/rahoney/heliopause/internal/releaseinstall"
 	"github.com/rahoney/heliopause/internal/runtimeidentity"
 	"github.com/rahoney/heliopause/internal/sandbox"
@@ -17,6 +19,10 @@ func commandRuntime(ctx context.Context) (context.Context, func() error, error) 
 
 func newNPMArtifactInspector(_ context.Context, intake string, _ *hosttool.Executor, _ *sandbox.ObserverSupervisor) (*inspectionnpm.Inspector, error) {
 	return inspectionnpm.NewInspector(intake)
+}
+
+func newPyPIStaticInspector(_ context.Context, intake string, target artifactpypi.WheelTarget, _ *hosttool.Executor, _ *sandbox.ObserverSupervisor) (*inspectionpypi.StaticInspector, error) {
+	return inspectionpypi.NewStaticInspector(intake, target)
 }
 
 func installationAndHostChecks(ctx context.Context, root string) []cli.DoctorCheck {

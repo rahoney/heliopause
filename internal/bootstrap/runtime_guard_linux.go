@@ -6,10 +6,12 @@ import (
 	"context"
 	"io"
 
+	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/cli"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/hosttool"
 	inspectionnpm "github.com/rahoney/heliopause/internal/inspection/npm"
+	inspectionpypi "github.com/rahoney/heliopause/internal/inspection/pypi"
 	"github.com/rahoney/heliopause/internal/releaseactivation"
 	"github.com/rahoney/heliopause/internal/releaseinstall"
 	"github.com/rahoney/heliopause/internal/runtimeidentity"
@@ -34,27 +36,53 @@ func newNPMArtifactInspector(ctx context.Context, intake string, executor *hostt
 	if err != nil {
 		return nil, err
 	}
-	lease, _ := ctx.Value(commandRuntimeKey{}).(*releaseactivation.RuntimeLease)
-	if lease == nil {
-		return inspector, nil
-	}
-	installed, err := lease.Installed()
+	scan, supply, available, err := sourceContentScanner(ctx, executor, observer)
 	if err != nil {
 		return nil, err
 	}
-	if !installed.Manifest().HasSourceScanner() {
+	if !available {
 		return inspector, nil
+	}
+	return inspector.WithSourceContent(scan, supply)
+}
+
+func newPyPIStaticInspector(ctx context.Context, intake string, target artifactpypi.WheelTarget, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (*inspectionpypi.StaticInspector, error) {
+	inspector, err := inspectionpypi.NewStaticInspector(intake, target)
+	if err != nil {
+		return nil, err
+	}
+	scan, supply, available, err := sourceContentScanner(ctx, executor, observer)
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		return inspector, nil
+	}
+	return inspector.WithSourceContent(scan, supply)
+}
+
+func sourceContentScanner(ctx context.Context, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (func(context.Context, io.Reader) ([]byte, error), domain.ContentDigest, bool, error) {
+	lease, _ := ctx.Value(commandRuntimeKey{}).(*releaseactivation.RuntimeLease)
+	if lease == nil {
+		return nil, domain.ContentDigest{}, false, nil
+	}
+	installed, err := lease.Installed()
+	if err != nil {
+		return nil, domain.ContentDigest{}, false, err
+	}
+	if !installed.Manifest().HasSourceScanner() {
+		return nil, domain.ContentDigest{}, false, nil
 	}
 	image := installed.SourceScannerImage()
 	supply, err := domain.NewSHA256Digest(image.ArchiveSHA256)
 	if err != nil {
-		return nil, err
+		return nil, domain.ContentDigest{}, false, err
 	}
 	scan, err := sandbox.NewProtectedSourceScanner(executor, observer, image)
 	if err != nil {
-		return nil, err
+		return nil, domain.ContentDigest{}, false, err
 	}
-	return inspector.WithSourceContent(scan, supply)
+	return scan, supply, true, nil
 }
 
 func installationAndHostChecks(ctx context.Context, root string) (checks []cli.DoctorCheck) {
