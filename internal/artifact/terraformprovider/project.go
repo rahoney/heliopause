@@ -19,6 +19,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/mod/semver"
@@ -26,14 +27,17 @@ import (
 
 const ConfigurationControl = "terraform-configuration.json"
 const LockControl = ".terraform.lock.hcl"
+const ConfigurationSourceCheck = "terraform-configuration-source"
+const ConfigurationSourceEvidence = "terraform-configuration-source-result"
+const ConfigurationSourceClear = "terraform-configuration-source-clear"
 
-type configurationFile struct {
+type ConfigurationMember struct {
 	Path string `json:"path"`
 	Body []byte `json:"body"`
 }
 type configurationDocument struct {
-	Schema int                 `json:"schema"`
-	Files  []configurationFile `json:"files"`
+	Schema int                   `json:"schema"`
+	Files  []ConfigurationMember `json:"files"`
 }
 
 // ProjectCapture binds complete reachable local-module configuration, directory
@@ -163,7 +167,7 @@ func CaptureProject(ctx context.Context, directory string) (ProjectCapture, erro
 			}
 			result.Members[member] = fi
 			files[member] = b
-			doc.Files = append(doc.Files, configurationFile{member, b})
+			doc.Files = append(doc.Files, ConfigurationMember{member, b})
 		}
 		_, modules, e := parseConfiguration(files)
 		if e != nil {
@@ -397,6 +401,72 @@ func parseConfiguration(files map[string][]byte) ([]Requirement, []string, error
 	return requirements, modules, nil
 }
 
+func decodeConfiguration(body []byte) (configurationDocument, error) {
+	var doc configurationDocument
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&doc) != nil || doc.Schema != 1 || len(doc.Files) == 0 || len(doc.Files) > 256 {
+		return configurationDocument{}, errors.New("terraform frozen configuration is invalid")
+	}
+	canonical, e := json.Marshal(doc)
+	if e != nil || !bytes.Equal(canonical, body) {
+		return configurationDocument{}, errors.New("terraform frozen configuration is noncanonical")
+	}
+	return doc, nil
+}
+
+// ConfigurationMembers returns the canonical bounded members of a frozen control.
+func ConfigurationMembers(control domain.ProjectControlFile) ([]ConfigurationMember, error) {
+	if control.Name() != ConfigurationControl || !control.Present() {
+		return nil, errors.New("terraform configuration control is missing")
+	}
+	doc, err := decodeConfiguration(control.Body())
+	if err != nil {
+		return nil, err
+	}
+	total := 0
+	for index, member := range doc.Files {
+		name := member.Path
+		if name == "" || !utf8.ValidString(name) || path.Clean(name) != name || path.IsAbs(name) || strings.HasPrefix(name, "../") ||
+			(!strings.HasSuffix(name, ".tf") && !strings.HasSuffix(name, ".tf.json")) || (index > 0 && doc.Files[index-1].Path >= name) {
+			return nil, errors.New("terraform configuration member path is invalid or repeated")
+		}
+		total += len(member.Body)
+		if len(member.Body) > 1<<20 || total > 3<<20 {
+			return nil, errors.New("terraform configuration members exceed capture bounds")
+		}
+	}
+	return doc.Files, nil
+}
+
+func (member ConfigurationMember) JSONBody() (hcl.Body, error) {
+	if !strings.HasSuffix(member.Path, ".tf.json") {
+		return nil, errors.New("terraform configuration member is not JSON")
+	}
+	return parseBody(member.Body, member.Path)
+}
+
+// ParseConfigurationTemplate bounds the parser work on the contents of a
+// decoded Terraform JSON string. The template lexer preserves literal text.
+func ParseConfigurationTemplate(text string) (hclsyntax.Expression, error) {
+	if len(text) > 1<<20 || !utf8.ValidString(text) {
+		return nil, errors.New("terraform configuration template exceeds syntax bounds")
+	}
+	const filename = "configuration.tf.json"
+	data := []byte(text)
+	tokens, diagnostics := hclsyntax.LexTemplate(data, filename, hcl.InitialPos)
+	// Bound recursive expression and directive parsing independently of the
+	// byte limit, which also covers long literal command text.
+	if diagnostics.HasErrors() || len(tokens) > 4096 {
+		return nil, errors.New("terraform configuration template exceeds lexical bounds")
+	}
+	expression, diagnostics := hclsyntax.ParseTemplate(data, filename, hcl.InitialPos)
+	if diagnostics.HasErrors() {
+		return nil, errors.New("terraform configuration template is invalid")
+	}
+	return expression, nil
+}
+
 func Requirements(controls []domain.ProjectControlFile) ([]Requirement, error) {
 	var body []byte
 	for _, c := range controls {
@@ -404,15 +474,9 @@ func Requirements(controls []domain.ProjectControlFile) ([]Requirement, error) {
 			body = c.Body()
 		}
 	}
-	var doc configurationDocument
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&doc) != nil || doc.Schema != 1 || len(doc.Files) == 0 || len(doc.Files) > 256 {
-		return nil, errors.New("terraform frozen configuration is invalid")
-	}
-	canonical, e := json.Marshal(doc)
-	if e != nil || !bytes.Equal(canonical, body) {
-		return nil, errors.New("terraform frozen configuration is noncanonical")
+	doc, err := decodeConfiguration(body)
+	if err != nil {
+		return nil, err
 	}
 	byDirectory := map[string]map[string][]byte{}
 	for _, file := range doc.Files {

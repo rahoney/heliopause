@@ -90,3 +90,31 @@ func DecodeReport(body []byte, profile, run string, memberCount int) (Report, er
 	}
 	return report, nil
 }
+
+// ValidUTF8Result checks the rule, status and measured ranges for a UTF-8 member.
+func ValidUTF8Result(row Result, body []byte, rule string) bool {
+	if row.Findings == nil || len(row.Findings) > FindingLimit {
+		return false
+	}
+	switch row.Status {
+	case Complete:
+	case OutputIncomplete:
+		if len(row.Findings) != FindingLimit {
+			return false
+		}
+	case ParseIncomplete, ParserUnavailable, UnsupportedLanguage, EncodingIncomplete:
+		return len(row.Findings) == 0
+	default:
+		return false
+	}
+	previous := -1
+	for _, finding := range row.Findings {
+		start, end := finding.Bytes.Start, finding.Bytes.End
+		if finding.Rule != rule || start <= previous || end <= start || end > len(body) ||
+			!utf8.RuneStart(body[start]) || (end < len(body) && !utf8.RuneStart(body[end])) {
+			return false
+		}
+		previous = start
+	}
+	return true
+}

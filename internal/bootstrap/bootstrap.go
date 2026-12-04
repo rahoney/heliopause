@@ -305,7 +305,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 			return errors.New("automatic Terraform Provider installation requires Linux amd64")
 		}
-		service, upgradeService, serviceErr := newTerraformServices(trustedExecutor, processObserver)
+		service, upgradeService, serviceErr := newTerraformServices(ctx, trustedExecutor, observerSupervisor)
 		if serviceErr != nil {
 			return serviceErr
 		}

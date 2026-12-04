@@ -230,7 +230,7 @@ func (b *batchScan) scanMembers() string {
 		row := report.Members[index]
 		digest := fmt.Sprintf("%x", sha256.Sum256(member.body))
 		if row.Key != sourcewire.MemberKey(run.String(), member.owner.artifact.Digest().String(), member.path, b.inspector.config.Language, digest) ||
-			!validRow(row, member.body, b.inspector.config.Rule) {
+			!sourcewire.ValidUTF8Result(row, member.body, b.inspector.config.Rule) {
 			return b.inspector.config.LimitationPrefix + "_REPORT_INVALID"
 		}
 	}
@@ -249,33 +249,6 @@ func (b *batchScan) scanMembers() string {
 		}
 	}
 	return ""
-}
-
-func validRow(row sourcewire.Result, body []byte, rule string) bool {
-	if row.Findings == nil || len(row.Findings) > sourcewire.FindingLimit {
-		return false
-	}
-	switch row.Status {
-	case sourcewire.Complete:
-	case sourcewire.OutputIncomplete:
-		if len(row.Findings) != sourcewire.FindingLimit {
-			return false
-		}
-	case sourcewire.ParseIncomplete, sourcewire.ParserUnavailable, sourcewire.UnsupportedLanguage, sourcewire.EncodingIncomplete:
-		return len(row.Findings) == 0
-	default:
-		return false
-	}
-	previous := -1
-	for _, finding := range row.Findings {
-		start, end := finding.Bytes.Start, finding.Bytes.End
-		if finding.Rule != rule || start <= previous || end <= start || end > len(body) ||
-			!utf8.RuneStart(body[start]) || (end < len(body) && !utf8.RuneStart(body[end])) {
-			return false
-		}
-		previous = start
-	}
-	return true
 }
 
 func (i *Inspector) sourceReport(m *artifactScan) (domain.InspectionReport, error) {

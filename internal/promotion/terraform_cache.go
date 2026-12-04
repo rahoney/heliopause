@@ -38,14 +38,15 @@ type terraformFileRecord struct {
 	Mode uint32 `json:"mode"`
 }
 type terraformCacheDocument struct {
-	Schema        int                   `json:"schema"`
-	Graph         string                `json:"graph"`
-	Project       string                `json:"project"`
-	Policy        string                `json:"policy"`
-	PolicyVersion uint64                `json:"policy_version"`
-	Controls      []cacheFileRecord     `json:"controls"`
-	Entries       []terraformCacheEntry `json:"entries"`
-	Files         []terraformFileRecord `json:"files"`
+	Schema        int                           `json:"schema"`
+	Graph         string                        `json:"graph"`
+	Project       string                        `json:"project"`
+	Policy        string                        `json:"policy"`
+	PolicyVersion uint64                        `json:"policy_version"`
+	Controls      []cacheFileRecord             `json:"controls"`
+	Entries       []terraformCacheEntry         `json:"entries"`
+	Files         []terraformFileRecord         `json:"files"`
+	Configuration *terraformConfigurationRecord `json:"configuration,omitempty"`
 }
 
 // TerraformVerifiedCache stages exact rehashed packages only after complete
@@ -54,6 +55,7 @@ type terraformCacheDocument struct {
 type TerraformVerifiedCache struct {
 	intakeRoot, evidenceRoot, cacheRoot string
 	evidence                            ProjectEvidenceReader
+	configurationProfile                domain.ContentDigest
 }
 
 func NewTerraformVerifiedCache(intake, evidence, cache string, reader ProjectEvidenceReader) (*TerraformVerifiedCache, error) {
@@ -65,7 +67,7 @@ func NewTerraformVerifiedCache(intake, evidence, cache string, reader ProjectEvi
 			return nil, errors.New("terraform cache root is invalid")
 		}
 	}
-	return &TerraformVerifiedCache{intake, evidence, cache, reader}, nil
+	return &TerraformVerifiedCache{intakeRoot: intake, evidenceRoot: evidence, cacheRoot: cache, evidence: reader}, nil
 }
 
 func (c *TerraformVerifiedCache) approval(ctx context.Context, set domain.ProjectVerifiedSet) (terraformCacheDocument, error) {
@@ -78,6 +80,11 @@ func (c *TerraformVerifiedCache) approval(ctx context.Context, set domain.Projec
 	for _, control := range snapshot.ControlDigests() {
 		doc.Controls = append(doc.Controls, cacheFileRecord{Path: control.Name(), SHA256: control.Digest().String()})
 	}
+	configuration, e := c.configurationRecord(ctx, doc, set.Inspected())
+	if e != nil {
+		return terraformCacheDocument{}, e
+	}
+	doc.Configuration = configuration
 	for _, inspection := range set.Inspected().Inspections() {
 		a := inspection.Artifact()
 		reference, e := artifactterraform.IdentityReference(a.Identity())
@@ -335,6 +342,12 @@ func terraformTreeInventory(ctx context.Context, directory string) ([]terraformF
 func (c *TerraformVerifiedCache) verifyRecordedApproval(ctx context.Context, doc terraformCacheDocument) error {
 	if doc.Schema != 1 || doc.Policy == "" || doc.PolicyVersion == 0 || len(doc.Entries) == 0 || len(doc.Entries) > 32 || len(doc.Controls) != 2 {
 		return errors.New("terraform retained approval coverage is invalid")
+	}
+	if record := doc.Configuration; record != nil {
+		hash, err := c.readConfigurationEvidence(ctx, doc, *record)
+		if err != nil || hash.String() != record.SHA256 {
+			return errors.New("terraform retained configuration Evidence differs")
+		}
 	}
 	expected := map[string]string{
 		"terraform-signed-package-result":                                     "terraform-signed-package",

@@ -4,9 +4,11 @@ package bootstrap
 
 import (
 	"context"
+	"io"
 
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/cli"
+	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/hosttool"
 	inspectioncargo "github.com/rahoney/heliopause/internal/inspection/cargo"
@@ -34,6 +36,10 @@ func newGoModuleInspector(_ context.Context, intake string, _ *hosttool.Executor
 
 func newCargoInspector(_ context.Context, intake string, _ *hosttool.Executor, _ *sandbox.ObserverSupervisor) (ports.Inspection, error) {
 	return inspectioncargo.NewStaticInspector(intake)
+}
+
+func sourceContentScanner(context.Context, *hosttool.Executor, *sandbox.ObserverSupervisor, bool) (func(context.Context, io.Reader) ([]byte, error), domain.ContentDigest, error) {
+	return nil, domain.ContentDigest{}, nil
 }
 
 func installationAndHostChecks(ctx context.Context, root string) []cli.DoctorCheck {
