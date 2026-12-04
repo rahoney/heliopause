@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
@@ -84,11 +85,22 @@ var errBinaryFormatUnsupported = errors.New("binary format is outside ELF64 litt
 // inspectBinaryLayout never loads symbols, relocations or artifact code. Bound
 // the ELF reader's tables and section-name allocation before constructing it.
 func inspectBinaryLayout(body []byte) (binaryFacts, error) {
+	facts, err := decodeELFLayout(bytes.NewReader(body), uint64(len(body)))
+	if err == nil {
+		facts.UPXMarker = bytes.Contains(body, []byte("UPX!"))
+		facts.Packed = facts.UPXMarker && facts.UPXSections
+	}
+	return facts, err
+}
+
+func decodeELFLayout(reader io.ReaderAt, contentSize uint64) (binaryFacts, error) {
 	var facts binaryFacts
-	if len(body) < 4 || !bytes.Equal(body[:4], []byte{0x7f, 'E', 'L', 'F'}) {
+	var body [64]byte
+	n, err := reader.ReadAt(body[:], 0)
+	if n < 4 || !bytes.Equal(body[:4], []byte{0x7f, 'E', 'L', 'F'}) {
 		return facts, errBinaryFormatUnsupported
 	}
-	if len(body) < 64 {
+	if n < len(body) || err != nil {
 		return facts, errors.New("binary ELF header is incomplete")
 	}
 	if !bytes.Equal(body[4:7], []byte{2, 1, 1}) || binary.LittleEndian.Uint16(body[18:20]) != uint16(elf.EM_X86_64) {
@@ -98,20 +110,23 @@ func inspectBinaryLayout(body []byte) (binaryFacts, error) {
 	phoff, shoff := order.Uint64(body[32:40]), order.Uint64(body[40:48])
 	phsize, phnum := order.Uint16(body[54:56]), order.Uint16(body[56:58])
 	shsize, shnum, stringsIndex := order.Uint16(body[58:60]), order.Uint16(body[60:62]), order.Uint16(body[62:64])
-	if order.Uint16(body[52:54]) != 64 || phnum == 0 || phnum > 128 || phsize != 56 || phoff > uint64(len(body)) || uint64(phnum)*56 > uint64(len(body))-phoff || shnum > 4096 || shnum == 0 && shoff != 0 || shnum != 0 && shsize != 64 || shoff > uint64(len(body)) || uint64(shnum)*64 > uint64(len(body))-shoff || shnum != 0 && stringsIndex >= shnum {
+	if order.Uint16(body[52:54]) != 64 || phnum == 0 || phnum > 128 || phsize != 56 || phoff > contentSize || uint64(phnum)*56 > contentSize-phoff || shnum > 4096 || shnum == 0 && shoff != 0 || shnum != 0 && shsize != 64 || shoff > contentSize || uint64(shnum)*64 > contentSize-shoff || shnum != 0 && stringsIndex >= shnum {
 		return facts, errors.New("binary layout tables are unsupported or exceed bounds")
 	}
 	if stringsIndex != 0 {
 		if stringsIndex >= shnum {
 			return facts, errors.New("binary section-name table is invalid")
 		}
-		header := body[shoff+uint64(stringsIndex)*64 : shoff+uint64(stringsIndex+1)*64]
+		var header [64]byte
+		if _, err := reader.ReadAt(header[:], int64(shoff+uint64(stringsIndex)*64)); err != nil {
+			return facts, errors.New("binary section-name header cannot be read")
+		}
 		offset, size, flags := order.Uint64(header[24:32]), order.Uint64(header[32:40]), order.Uint64(header[8:16])
-		if size > 1<<20 || flags&uint64(elf.SHF_COMPRESSED) != 0 || offset > uint64(len(body)) || size > uint64(len(body))-offset {
+		if size > 1<<20 || flags&uint64(elf.SHF_COMPRESSED) != 0 || offset > contentSize || size > contentSize-offset {
 			return facts, errors.New("binary section-name data is unsupported or exceeds bounds")
 		}
 	}
-	file, err := elf.NewFile(bytes.NewReader(body))
+	file, err := elf.NewFile(reader)
 	if err != nil {
 		return facts, errors.New("binary layout cannot be decoded")
 	}
@@ -121,7 +136,7 @@ func inspectBinaryLayout(body []byte) (binaryFacts, error) {
 	}
 	facts.Programs, facts.Sections = len(file.Progs), len(file.Sections)
 	for _, program := range file.Progs {
-		if program.Off > uint64(len(body)) || program.Filesz > uint64(len(body))-program.Off || program.Filesz > program.Memsz {
+		if program.Off > contentSize || program.Filesz > contentSize-program.Off || program.Filesz > program.Memsz {
 			return binaryFacts{}, errors.New("binary program extent is invalid")
 		}
 		if program.Type == elf.PT_LOAD && program.Flags&(elf.PF_W|elf.PF_X) == elf.PF_W|elf.PF_X {
@@ -135,7 +150,7 @@ func inspectBinaryLayout(body []byte) (binaryFacts, error) {
 	for _, section := range file.Sections {
 		// Size is the expanded size for compressed debug sections. FileSize
 		// is the checked on-disk extent; this capability never inflates them.
-		if section.Type != elf.SHT_NOBITS && (section.Offset > uint64(len(body)) || section.FileSize > uint64(len(body))-section.Offset) {
+		if section.Type != elf.SHT_NOBITS && (section.Offset > contentSize || section.FileSize > contentSize-section.Offset) {
 			return binaryFacts{}, errors.New("binary section extent is invalid")
 		}
 		if section.Flags&elf.SHF_COMPRESSED != 0 {
@@ -155,9 +170,7 @@ func inspectBinaryLayout(body []byte) (binaryFacts, error) {
 	}
 	// A literal marker alone is not a malware or packing verdict: unpackers and
 	// documentation may contain it. Require the corresponding layout as well.
-	facts.UPXMarker = bytes.Contains(body, []byte("UPX!"))
 	facts.UPXSections = upx0 && upx1
-	facts.Packed = facts.UPXMarker && facts.UPXSections
 	return facts, nil
 }
 

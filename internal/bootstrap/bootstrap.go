@@ -568,7 +568,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		if err != nil {
 			return err
 		}
-		static, err := inspectiongithub.NewStaticInspector(filepath.Join(root, "intake"))
+		static, err := inspectiongithub.NewBinaryStaticInspector(filepath.Join(root, "intake"))
 		if err != nil {
 			return err
 		}
