@@ -11,6 +11,7 @@ import (
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/hosttool"
+	inspectioncargo "github.com/rahoney/heliopause/internal/inspection/cargo"
 	inspectiongo "github.com/rahoney/heliopause/internal/inspection/gomodule"
 	inspectionnpm "github.com/rahoney/heliopause/internal/inspection/npm"
 	inspectionpypi "github.com/rahoney/heliopause/internal/inspection/pypi"
@@ -65,6 +66,21 @@ func newPyPIStaticInspector(ctx context.Context, intake string, target artifactp
 
 func newGoModuleInspector(ctx context.Context, intake string, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (ports.Inspection, error) {
 	inspector, err := inspectiongo.NewStaticInspector(intake)
+	if err != nil {
+		return nil, err
+	}
+	scan, supply, err := sourceContentScanner(ctx, executor, observer, false)
+	if err != nil {
+		return nil, err
+	}
+	if scan == nil {
+		return inspector, nil
+	}
+	return inspector.WithSourceContent(scan, supply)
+}
+
+func newCargoInspector(ctx context.Context, intake string, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (ports.Inspection, error) {
+	inspector, err := inspectioncargo.NewStaticInspector(intake)
 	if err != nil {
 		return nil, err
 	}

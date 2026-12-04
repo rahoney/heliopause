@@ -9,6 +9,7 @@ import (
 	"github.com/rahoney/heliopause/internal/cli"
 	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/hosttool"
+	inspectioncargo "github.com/rahoney/heliopause/internal/inspection/cargo"
 	inspectiongo "github.com/rahoney/heliopause/internal/inspection/gomodule"
 	inspectionnpm "github.com/rahoney/heliopause/internal/inspection/npm"
 	inspectionpypi "github.com/rahoney/heliopause/internal/inspection/pypi"
@@ -29,6 +30,10 @@ func newPyPIStaticInspector(_ context.Context, intake string, target artifactpyp
 
 func newGoModuleInspector(_ context.Context, intake string, _ *hosttool.Executor, _ *sandbox.ObserverSupervisor) (ports.Inspection, error) {
 	return inspectiongo.NewStaticInspector(intake)
+}
+
+func newCargoInspector(_ context.Context, intake string, _ *hosttool.Executor, _ *sandbox.ObserverSupervisor) (ports.Inspection, error) {
+	return inspectioncargo.NewStaticInspector(intake)
 }
 
 func installationAndHostChecks(ctx context.Context, root string) []cli.DoctorCheck {

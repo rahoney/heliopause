@@ -179,14 +179,20 @@ func validateCurrentImports(modulePath string, packages []packageMetadata) []str
 		},
 		modulePath + "/internal/inspection/terraformprovider": {modulePath + "/internal/artifact/terraformprovider": true, modulePath + "/internal/core/domain": true, modulePath + "/internal/core/ports": true, modulePath + "/internal/runtimeidentity": true},
 		modulePath + "/internal/inspection/cargo": {
-			modulePath + "/internal/artifact/cargo": true,
-			modulePath + "/internal/core/domain":    true,
+			modulePath + "/internal/artifact/cargo":           true,
+			modulePath + "/internal/core/domain":              true,
+			modulePath + "/internal/inspection/sourceproject": true,
 		},
 		modulePath + "/internal/inspection/gomodule": {
-			modulePath + "/internal/artifact/gomodule":       true,
-			modulePath + "/internal/core/domain":             true,
-			modulePath + "/internal/inspection/projectbuild": true,
-			modulePath + "/internal/inspection/sourcewire":   true,
+			modulePath + "/internal/artifact/gomodule":        true,
+			modulePath + "/internal/core/domain":              true,
+			modulePath + "/internal/inspection/projectbuild":  true,
+			modulePath + "/internal/inspection/sourceproject": true,
+			modulePath + "/internal/inspection/sourcewire":    true,
+		},
+		modulePath + "/internal/inspection/sourceproject": {
+			modulePath + "/internal/core/domain":           true,
+			modulePath + "/internal/inspection/sourcewire": true,
 		},
 		modulePath + "/internal/inspection/projectbuild": {modulePath + "/internal/core/domain": true, modulePath + "/internal/runtimeidentity": true},
 		modulePath + "/internal/verification/npm": {

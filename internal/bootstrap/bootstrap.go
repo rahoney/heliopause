@@ -284,7 +284,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		if resolverErr != nil {
 			return resolverErr
 		}
-		service, buildService, updateService, serviceErr := newCargoServices(resolver, trustedExecutor, processObserver)
+		service, buildService, updateService, serviceErr := newCargoServices(ctx, resolver, trustedExecutor, observerSupervisor)
 		if serviceErr != nil {
 			return serviceErr
 		}
