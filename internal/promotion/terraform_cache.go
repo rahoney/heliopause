@@ -17,6 +17,7 @@ import (
 
 	artifactterraform "github.com/rahoney/heliopause/internal/artifact/terraformprovider"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/inspection/content"
 )
 
 type terraformCacheEntry struct {
@@ -76,7 +77,7 @@ func (c *TerraformVerifiedCache) approval(ctx context.Context, set domain.Projec
 	}
 	snapshot := set.Inspected().Snapshot()
 	hash := sha256.Sum256([]byte(snapshot.Context().Target().String()))
-	doc := terraformCacheDocument{Schema: 1, Graph: snapshot.GraphDigest().String(), Project: hex.EncodeToString(hash[:]), Policy: set.Decision().PolicyID(), PolicyVersion: set.Decision().Version()}
+	doc := terraformCacheDocument{Schema: 2, Graph: snapshot.GraphDigest().String(), Project: hex.EncodeToString(hash[:]), Policy: set.Decision().PolicyID(), PolicyVersion: set.Decision().Version()}
 	for _, control := range snapshot.ControlDigests() {
 		doc.Controls = append(doc.Controls, cacheFileRecord{Path: control.Name(), SHA256: control.Digest().String()})
 	}
@@ -96,7 +97,7 @@ func (c *TerraformVerifiedCache) approval(ctx context.Context, set domain.Projec
 		if e != nil {
 			return terraformCacheDocument{}, e
 		}
-		records, e := projectCacheEvidence(ctx, c.evidence, inspection)
+		records, facts, e := projectCacheEvidenceFacts(ctx, c.evidence, inspection)
 		if e != nil {
 			return terraformCacheDocument{}, e
 		}
@@ -106,8 +107,8 @@ func (c *TerraformVerifiedCache) approval(ctx context.Context, set domain.Projec
 				required[check.ID().String()] = true
 			}
 		}
-		if !required["terraform-signed-package"] || !required["terraform-provider-static"] || !required["terraform-provider-dynamic"] {
-			return terraformCacheDocument{}, errors.New("terraform approval omits required source/static/dynamic coverage")
+		if !required["terraform-signed-package"] || !required["terraform-provider-static"] || !required["terraform-provider-dynamic"] || !required["binary-content"] {
+			return terraformCacheDocument{}, errors.New("terraform approval omits required source/static/dynamic/binary coverage")
 		}
 		bundle, e := artifactterraform.ReadIntake(c.intakeRoot, a)
 		if e != nil {
@@ -119,6 +120,19 @@ func (c *TerraformVerifiedCache) approval(ctx context.Context, set domain.Projec
 		contents, e := artifactterraform.InspectPackage(ctx, bundle, reference.Locator())
 		if e != nil {
 			return terraformCacheDocument{}, e
+		}
+		binaryProofs := 0
+		for _, fact := range facts {
+			switch fact.CheckID().String() {
+			case "binary-content", "binary-content-signals":
+				if e := content.ValidateBinaryApproval(fact, contents.Executable, contents.ExecutableDigest); e != nil {
+					return terraformCacheDocument{}, e
+				}
+				binaryProofs++
+			}
+		}
+		if binaryProofs != 2 {
+			return terraformCacheDocument{}, errors.New("terraform approval omits binary coverage or signal Evidence")
 		}
 		doc.Entries = append(doc.Entries, terraformCacheEntry{a.Identity().Name(), a.Identity().Version(), a.Digest().String(), integrity, inspection.RunID().String(), contents.H1, contents.ZH, contents.Executable, contents.ExecutableDigest, records, inspection.PolicyDecision().PolicyID(), inspection.PolicyDecision().Version()})
 	}
@@ -340,7 +354,7 @@ func terraformTreeInventory(ctx context.Context, directory string) ([]terraformF
 }
 
 func (c *TerraformVerifiedCache) verifyRecordedApproval(ctx context.Context, doc terraformCacheDocument) error {
-	if doc.Schema != 1 || doc.Policy == "" || doc.PolicyVersion == 0 || len(doc.Entries) == 0 || len(doc.Entries) > 32 || len(doc.Controls) != 2 {
+	if (doc.Schema != 1 && doc.Schema != 2) || doc.Policy == "" || doc.PolicyVersion == 0 || len(doc.Entries) == 0 || len(doc.Entries) > 32 || len(doc.Controls) != 2 {
 		return errors.New("terraform retained approval coverage is invalid")
 	}
 	if record := doc.Configuration; record != nil {
@@ -355,6 +369,10 @@ func (c *TerraformVerifiedCache) verifyRecordedApproval(ctx context.Context, doc
 		"terraform-provider-dynamic-result":                                   "terraform-provider-dynamic",
 		"terraform-workspace-" + string(domain.SandboxEnvironmentMinimal):     "terraform-provider-dynamic",
 		"terraform-workspace-" + string(domain.SandboxEnvironmentDevelopment): "terraform-provider-dynamic",
+	}
+	if doc.Schema == 2 {
+		expected["binary-content-coverage"] = "binary-content"
+		expected["binary-content-signals-summary"] = "binary-content-signals"
 	}
 	seen := map[string]bool{}
 	for _, entry := range doc.Entries {
@@ -398,6 +416,11 @@ func (c *TerraformVerifiedCache) verifyRecordedApproval(ctx context.Context, doc
 			if e != nil || hash.String() != record.SHA256 || seenEvidence[record.ID] || expected[record.ID] != item.CheckID().String() {
 				return errors.New("terraform retained Evidence changed, missing or duplicated")
 			}
+			if item.CheckID().String() == "binary-content" || item.CheckID().String() == "binary-content-signals" {
+				if err := content.ValidateBinaryApproval(item, entry.Executable, entry.ExecutableDigest); err != nil {
+					return err
+				}
+			}
 			seenEvidence[record.ID] = true
 			if item.CheckID().String() == "terraform-provider-dynamic" {
 				if item.ProfileDigest().String() == "" || dynamicProfile.String() != "" && dynamicProfile != item.ProfileDigest() {
@@ -407,7 +430,7 @@ func (c *TerraformVerifiedCache) verifyRecordedApproval(ctx context.Context, doc
 			}
 			covered[item.CheckID().String()] = true
 		}
-		if !covered["terraform-signed-package"] || !covered["terraform-provider-static"] || !covered["terraform-provider-dynamic"] {
+		if !covered["terraform-signed-package"] || !covered["terraform-provider-static"] || !covered["terraform-provider-dynamic"] || doc.Schema == 2 && (!covered["binary-content"] || !covered["binary-content-signals"]) {
 			return errors.New("terraform retained Evidence omits required coverage")
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	artifactterraform "github.com/rahoney/heliopause/internal/artifact/terraformprovider"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
+	"github.com/rahoney/heliopause/internal/inspection/content"
 	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
 
@@ -76,7 +77,31 @@ func (i *Inspector) Inspect(ctx context.Context, artifact domain.AcquiredArtifac
 		if err != nil {
 			return domain.InspectionReport{}, err
 		}
-		return domain.NewCompositeInspectionReport([]domain.InspectionReport{static, skipped})
+		nativeChecks, err := content.BinaryChecks()
+		if err != nil {
+			return domain.InspectionReport{}, err
+		}
+		coverage, err := domain.NewCheckExecution(nativeChecks[0].ID(), domain.CheckInspection, true, domain.CapabilitySupported, domain.ExecutionNotExecuted, "M12_TERRAFORM_STATIC_PREREQUISITE_FAILED", nativeChecks[0].ProfileDigest())
+		if err != nil {
+			return domain.InspectionReport{}, err
+		}
+		native, err := domain.NewInspectionReport(coverage, nil, nil)
+		if err != nil {
+			return domain.InspectionReport{}, err
+		}
+		return domain.NewCompositeInspectionReport([]domain.InspectionReport{static, native, skipped})
+	}
+	memberDigest, e := domain.NewSHA256Digest(contents.ExecutableDigest)
+	if e != nil {
+		return static, e
+	}
+	native, e := content.InspectELF(ctx, artifact, contents.Executable, contents.Files[contents.Executable], 0o755, memberDigest)
+	if e != nil {
+		return static, e
+	}
+	static, e = domain.NewCompositeInspectionReport([]domain.InspectionReport{static, native})
+	if e != nil {
+		return domain.InspectionReport{}, e
 	}
 	verified, e := i.verification.Verify(ctx, artifact)
 	if e != nil {
@@ -240,5 +265,9 @@ func (i *Inspector) ExpectedChecks(ctx context.Context, artifact domain.Acquired
 		}
 		result = append(result, requirement)
 	}
-	return result, nil
+	nativeChecks, err := content.BinaryChecks()
+	if err != nil {
+		return nil, err
+	}
+	return append(result, nativeChecks...), nil
 }
