@@ -28,7 +28,7 @@ func (M3) Evaluate(input domain.PolicyInput) (domain.PolicyDecision, error) {
 		switch finding.Code() {
 		case "M3_HONEYTOKEN_ACCESS", "M3_FILESYSTEM_VIOLATION":
 			return m3Decision(domain.DecisionBlock, finding.Code())
-		case "M3_NETWORK_ATTEMPT", "M3_UNEXPECTED_PROCESS", "S04_NPM_SUSPICIOUS_SOURCE", "S04_PYPI_SUSPICIOUS_SOURCE":
+		case "M3_NETWORK_ATTEMPT", "M3_UNEXPECTED_PROCESS", "S04_NPM_SUSPICIOUS_SOURCE", "S04_PYPI_SUSPICIOUS_SOURCE", "S04_GO_SUSPICIOUS_SOURCE":
 			if reviewReason == "" {
 				reviewReason = finding.Code()
 			}

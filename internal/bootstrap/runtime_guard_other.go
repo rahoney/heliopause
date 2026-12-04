@@ -7,7 +7,9 @@ import (
 
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/cli"
+	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/hosttool"
+	inspectiongo "github.com/rahoney/heliopause/internal/inspection/gomodule"
 	inspectionnpm "github.com/rahoney/heliopause/internal/inspection/npm"
 	inspectionpypi "github.com/rahoney/heliopause/internal/inspection/pypi"
 	"github.com/rahoney/heliopause/internal/releaseinstall"
@@ -23,6 +25,10 @@ func newNPMArtifactInspector(_ context.Context, intake string, _ *hosttool.Execu
 
 func newPyPIStaticInspector(_ context.Context, intake string, target artifactpypi.WheelTarget, _ *hosttool.Executor, _ *sandbox.ObserverSupervisor) (*inspectionpypi.StaticInspector, error) {
 	return inspectionpypi.NewStaticInspector(intake, target)
+}
+
+func newGoModuleInspector(_ context.Context, intake string, _ *hosttool.Executor, _ *sandbox.ObserverSupervisor) (ports.Inspection, error) {
+	return inspectiongo.NewStaticInspector(intake)
 }
 
 func installationAndHostChecks(ctx context.Context, root string) []cli.DoctorCheck {

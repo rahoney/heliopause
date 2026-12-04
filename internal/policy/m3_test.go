@@ -18,6 +18,7 @@ func TestM3RequiresCompletedDynamicCheckAndInterpretsDynamicFindings(t *testing.
 		{"unavailable", check(t, "npm-dynamic-lifecycle", domain.ExecutionIncomplete, "M3_DYNAMIC_OBSERVER_FAILED"), "", domain.DecisionManualReview},
 		{"network", check(t, "npm-dynamic-lifecycle", domain.ExecutionCompleted, ""), "M3_NETWORK_ATTEMPT", domain.DecisionManualReview},
 		{"python protected source is reviewable", check(t, "pypi-source-content", domain.ExecutionCompleted, ""), "S04_PYPI_SUSPICIOUS_SOURCE", domain.DecisionManualReview},
+		{"go protected source is reviewable", check(t, "go-source-content", domain.ExecutionCompleted, ""), "S04_GO_SUSPICIOUS_SOURCE", domain.DecisionManualReview},
 		{"honeytoken", check(t, "npm-dynamic-lifecycle", domain.ExecutionCompleted, ""), "M3_HONEYTOKEN_ACCESS", domain.DecisionBlock},
 	}
 	for _, test := range tests {

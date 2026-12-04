@@ -186,6 +186,7 @@ func validateCurrentImports(modulePath string, packages []packageMetadata) []str
 			modulePath + "/internal/artifact/gomodule":       true,
 			modulePath + "/internal/core/domain":             true,
 			modulePath + "/internal/inspection/projectbuild": true,
+			modulePath + "/internal/inspection/sourcewire":   true,
 		},
 		modulePath + "/internal/inspection/projectbuild": {modulePath + "/internal/core/domain": true, modulePath + "/internal/runtimeidentity": true},
 		modulePath + "/internal/verification/npm": {

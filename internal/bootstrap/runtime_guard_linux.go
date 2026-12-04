@@ -9,7 +9,9 @@ import (
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/cli"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/hosttool"
+	inspectiongo "github.com/rahoney/heliopause/internal/inspection/gomodule"
 	inspectionnpm "github.com/rahoney/heliopause/internal/inspection/npm"
 	inspectionpypi "github.com/rahoney/heliopause/internal/inspection/pypi"
 	"github.com/rahoney/heliopause/internal/releaseactivation"
@@ -48,6 +50,21 @@ func newNPMArtifactInspector(ctx context.Context, intake string, executor *hostt
 
 func newPyPIStaticInspector(ctx context.Context, intake string, target artifactpypi.WheelTarget, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (*inspectionpypi.StaticInspector, error) {
 	inspector, err := inspectionpypi.NewStaticInspector(intake, target)
+	if err != nil {
+		return nil, err
+	}
+	scan, supply, err := sourceContentScanner(ctx, executor, observer, false)
+	if err != nil {
+		return nil, err
+	}
+	if scan == nil {
+		return inspector, nil
+	}
+	return inspector.WithSourceContent(scan, supply)
+}
+
+func newGoModuleInspector(ctx context.Context, intake string, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (ports.Inspection, error) {
+	inspector, err := inspectiongo.NewStaticInspector(intake)
 	if err != nil {
 		return nil, err
 	}
