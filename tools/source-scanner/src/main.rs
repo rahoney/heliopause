@@ -1,5 +1,5 @@
 use ast_grep_core::tree_sitter::StrDoc;
-use ast_grep_core::{AstGrep, Pattern};
+use ast_grep_core::{AstGrep, Node, Pattern};
 use ast_grep_language::SupportLang;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,6 +18,7 @@ const NPM_PROFILE: &str = env!(
 const PYTHON_PROFILE: &str = "python-source-rules-v1/ast-grep-0.51.3/python-grammar-1";
 const GO_PROFILE: &str = "go-source-rules-v1/ast-grep-0.51.3/go-grammar-0.25.0";
 const RUST_PROFILE: &str = "rust-source-rules-v1/ast-grep-0.51.3/rust-grammar-0.24.2";
+const HCL_PROFILE: &str = "hcl-source-rules-v1/ast-grep-0.51.3/hcl-grammar-1.1.0";
 const MAX_MESSAGE_BYTES: usize = 1 << 20;
 const MAX_SOURCE_BYTES: usize = 200 << 20;
 const MAX_FILE_BYTES: usize = 20 << 20;
@@ -32,6 +33,8 @@ const GO_PATTERN: &str = r#"exec.Command("sh", "-c", os.Getenv($KEY))"#;
 const RUST_RULE_ID: &str = "RUST_ENV_TO_SHELL_COMMAND";
 const RUST_PATTERN: &str =
     r#"std::process::Command::new("sh").arg("-c").arg(std::env::var($KEY).unwrap())"#;
+const HCL_RULE_ID: &str = "HCL_LOCAL_EXEC_VARIABLE_COMMAND";
+const HCL_PATTERN: &str = "command = var.$NAME";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +119,7 @@ fn language_for_tag(tag: &str) -> Option<SupportLang> {
         "python" => Some(SupportLang::Python),
         "go" => Some(SupportLang::Go),
         "rust" => Some(SupportLang::Rust),
+        "hcl" => Some(SupportLang::Hcl),
         _ => None,
     }
 }
@@ -136,9 +140,13 @@ fn analyze(
         analyze_python(body, rules, &mut row);
         return Ok(row);
     }
+    // Terraform JSON has its own syntax and does not use the native profile.
+    if language == Some(SupportLang::Hcl) && !input.member.ends_with(".tf") {
+        return Ok(row);
+    }
     let text = match std::str::from_utf8(body) {
         Ok(text) => text,
-        Err(_) if matches!(language, Some(SupportLang::Go | SupportLang::Rust)) => {
+        Err(_) if matches!(language, Some(SupportLang::Go | SupportLang::Rust | SupportLang::Hcl)) => {
             row.status = Status::EncodingIncomplete as u8;
             return Ok(row);
         }
@@ -183,11 +191,15 @@ fn analyze_text(text: &str, language: SupportLang, rules: &[Rule], row: &mut Res
     };
     let parsed = AstGrep::doc(document);
     let root = parsed.root();
-    if root.get_inner_node().has_error() {
+    if root.get_inner_node().has_error()
+        || (language == SupportLang::Hcl && root.children().any(|child| child.kind() == "object"))
+    {
         row.status = Status::ParseIncomplete as u8;
         return;
     }
-    let mut matches = root.find_all(rule);
+    let mut matches = root.find_all(rule).filter(|matched| {
+        language != SupportLang::Hcl || is_local_exec_argument(matched.get_node())
+    });
     row.findings = matches
         .by_ref()
         .take(MAX_MEMBER_FINDINGS)
@@ -201,6 +213,22 @@ fn analyze_text(text: &str, language: SupportLang, rules: &[Rule], row: &mut Res
     } else {
         Status::Complete as u8
     };
+}
+
+fn is_local_exec_argument(attribute: &Node<'_, StrDoc<SupportLang>>) -> bool {
+    let Some(body) = attribute.parent().filter(|node| node.kind() == "body") else {
+        return false;
+    };
+    let Some(block) = body.parent().filter(|node| node.kind() == "block") else {
+        return false;
+    };
+    let mut header = block
+        .children()
+        .take_while(|node| node.kind() != "block_start")
+        .filter(|node| matches!(node.kind().as_ref(), "identifier" | "string_lit"));
+    header.next().is_some_and(|name| name.text() == "provisioner")
+        && header.next().is_some_and(|label| label.text() == r#""local-exec""#)
+        && header.next().is_none()
 }
 
 fn valid_run(value: &str) -> bool {
@@ -218,6 +246,7 @@ fn rules(profile: &str) -> Result<Vec<Rule>, Box<dyn Error>> {
         PYTHON_PROFILE => &[(SupportLang::Python, PYTHON_RULE_ID, PYTHON_PATTERN)],
         GO_PROFILE => &[(SupportLang::Go, GO_RULE_ID, GO_PATTERN)],
         RUST_PROFILE => &[(SupportLang::Rust, RUST_RULE_ID, RUST_PATTERN)],
+        HCL_PROFILE => &[(SupportLang::Hcl, HCL_RULE_ID, HCL_PATTERN)],
         NPM_PROFILE => &[
             (SupportLang::JavaScript, RULE_ID, PATTERN),
             (SupportLang::TypeScript, RULE_ID, PATTERN),
@@ -228,7 +257,12 @@ fn rules(profile: &str) -> Result<Vec<Rule>, Box<dyn Error>> {
     Ok(definitions
         .iter()
         .map(|&(language, id, pattern)| {
-            Pattern::try_new(pattern, language).map(|rule| (language, id, rule))
+            let rule = if language == SupportLang::Hcl {
+                Pattern::contextual(pattern, "attribute", language)
+            } else {
+                Pattern::try_new(pattern, language)
+            };
+            rule.map(|rule| (language, id, rule))
         })
         .collect::<Result<Vec<_>, _>>()?)
 }
@@ -279,6 +313,7 @@ fn scan_stream(mut input: impl Read) -> Result<Vec<u8>, Box<dyn Error>> {
             Some(SupportLang::Python) => PYTHON_PROFILE,
             Some(SupportLang::Go) => GO_PROFILE,
             Some(SupportLang::Rust) => RUST_PROFILE,
+            Some(SupportLang::Hcl) => HCL_PROFILE,
             _ => NPM_PROFILE,
         };
         // The caller independently checks the profile against its verified
@@ -470,6 +505,8 @@ mod tests {
             ("python", "go"),
             ("rust", "go"),
             ("javascript", "rust"),
+            ("hcl", "rust"),
+            ("javascript", "hcl"),
             ("python", "unknown"),
         ] {
             let mut mixed = batch(first, "");
@@ -598,6 +635,114 @@ mod tests {
             assert_eq!(row.findings.len(), usize::from(want_match), "{member}");
             if want_match {
                 assert_eq!(row.findings[0].rule, "RUST_ENV_TO_SHELL_COMMAND");
+                assert_eq!(&body[row.findings[0].bytes.clone()], matched);
+            }
+        }
+    }
+
+    #[test]
+    fn hcl_report_binds_native_members_and_matches_direct_local_exec_input() {
+        let run = "run_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let subject = "c".repeat(64);
+        let matched = b"command = var.fixture";
+        let samples: &[(&str, &[u8], Status, bool)] = &[
+            (
+                "modules/fixture/main.tf",
+                r#"# café
+resource "terraform_data" "fixture" {
+  provisioner "local-exec" {
+    working_dir = path.module
+    command = var.fixture
+    quiet = true
+  }
+}
+"#.as_bytes(),
+                Status::Complete,
+                true,
+            ),
+            (
+                "literal.tf",
+                br#"resource "terraform_data" "fixture" {
+  provisioner "local-exec" {
+    command = "fixed"
+  }
+}
+"#,
+                Status::Complete,
+                false,
+            ),
+            (
+                "ordinary-attribute.tf",
+                b"locals { command = var.fixture }\n",
+                Status::Complete,
+                false,
+            ),
+            (
+                "indirect-variable.tf",
+                br#"provisioner "local-exec" {
+  command = "${var.fixture}"
+}
+"#,
+                Status::Complete,
+                false,
+            ),
+            (
+                "other-provisioner.tf",
+                br#"provisioner "remote-exec" {
+  command = var.fixture
+}
+"#,
+                Status::Complete,
+                false,
+            ),
+            (
+                "other-expression.tf",
+                br#"provisioner "local-exec" {
+  command = var.fixture != null ? "one" : "two"
+}
+"#,
+                Status::Complete,
+                false,
+            ),
+            ("broken.tf", b"locals { value = ", Status::ParseIncomplete, false),
+            ("encoding.tf", b"# \xff", Status::EncodingIncomplete, false),
+            ("nul.tf", b"locals { value = 1 }\x00\n", Status::ParseIncomplete, false),
+            (
+                "configuration.tf.json",
+                br#"{"locals":{"value":"fixture"}}"#,
+                Status::UnsupportedLanguage,
+                false,
+            ),
+            (
+                "json-in-native.tf",
+                br#"{"locals":{"value":"fixture"}}"#,
+                Status::ParseIncomplete,
+                false,
+            ),
+        ];
+        let mut input = Vec::new();
+        write_frame(&mut input, serde_json::json!({"schema": SCHEMA, "run": run}));
+        for &(member, body, _, _) in samples {
+            write_frame(
+                &mut input,
+                serde_json::json!({
+                    "member": member, "subject": subject, "language": "hcl", "size": body.len(),
+                }),
+            );
+            input.extend_from_slice(body);
+        }
+        input.extend_from_slice(&[0; 4]);
+        let report: TestReport = serde_json::from_slice(&scan_stream(&input[..]).unwrap()).unwrap();
+        assert_eq!(report.profile, "hcl-source-rules-v1/ast-grep-0.51.3/hcl-grammar-1.1.0");
+        assert_eq!(report.members.len(), samples.len());
+        for (&(member, body, status, want_match), row) in samples.iter().zip(&report.members) {
+            let digest = format!("{:x}", Sha256::digest(body));
+            let binding = ["helox.source-member/v3", run, &subject, member, "hcl", &digest];
+            assert_eq!(row.key, format!("{:x}", Sha256::digest(binding.join("\0"))));
+            assert_eq!(row.status, status as u8, "{member}");
+            assert_eq!(row.findings.len(), usize::from(want_match), "{member}");
+            if want_match {
+                assert_eq!(row.findings[0].rule, "HCL_LOCAL_EXEC_VARIABLE_COMMAND");
                 assert_eq!(&body[row.findings[0].bytes.clone()], matched);
             }
         }
