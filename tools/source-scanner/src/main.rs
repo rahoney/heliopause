@@ -16,6 +16,7 @@ const NPM_PROFILE: &str = env!(
     "prepare the scanner build with prepare-build.py"
 );
 const PYTHON_PROFILE: &str = "python-source-rules-v1/ast-grep-0.51.3/python-grammar-1";
+const GO_PROFILE: &str = "go-source-rules-v1/ast-grep-0.51.3/go-grammar-0.25.0";
 const MAX_MESSAGE_BYTES: usize = 1 << 20;
 const MAX_SOURCE_BYTES: usize = 200 << 20;
 const MAX_FILE_BYTES: usize = 20 << 20;
@@ -25,6 +26,8 @@ const RULE_ID: &str = "JS_DECODE_TO_EVALUATION";
 const PATTERN: &str = "eval(atob($INPUT))";
 const PYTHON_RULE_ID: &str = "PYTHON_DECODE_TO_EVALUATION";
 const PYTHON_PATTERN: &str = "eval(base64.b64decode($INPUT))";
+const GO_RULE_ID: &str = "GO_ENV_TO_SHELL_COMMAND";
+const GO_PATTERN: &str = r#"exec.Command("sh", "-c", os.Getenv($KEY))"#;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +110,7 @@ fn language_for_tag(tag: &str) -> Option<SupportLang> {
         "typescript" => Some(SupportLang::TypeScript),
         "tsx" => Some(SupportLang::Tsx),
         "python" => Some(SupportLang::Python),
+        "go" => Some(SupportLang::Go),
         _ => None,
     }
 }
@@ -127,8 +131,14 @@ fn analyze(
         analyze_python(body, rules, &mut row);
         return Ok(row);
     }
-    let text = std::str::from_utf8(body)
-        .map_err(|_| io::Error::other("source scan member is not UTF-8"))?;
+    let text = match std::str::from_utf8(body) {
+        Ok(text) => text,
+        Err(_) if language == Some(SupportLang::Go) => {
+            row.status = Status::EncodingIncomplete as u8;
+            return Ok(row);
+        }
+        Err(_) => return Err(io::Error::other("source scan member is not UTF-8")),
+    };
     if let Some(language) = language {
         analyze_text(text, language, rules, &mut row);
     }
@@ -199,14 +209,15 @@ fn valid_run(value: &str) -> bool {
 }
 
 fn rules(profile: &str) -> Result<Vec<Rule>, Box<dyn Error>> {
-    let definitions: &[_] = if profile == PYTHON_PROFILE {
-        &[(SupportLang::Python, PYTHON_RULE_ID, PYTHON_PATTERN)]
-    } else {
-        &[
+    let definitions: &[_] = match profile {
+        PYTHON_PROFILE => &[(SupportLang::Python, PYTHON_RULE_ID, PYTHON_PATTERN)],
+        GO_PROFILE => &[(SupportLang::Go, GO_RULE_ID, GO_PATTERN)],
+        NPM_PROFILE => &[
             (SupportLang::JavaScript, RULE_ID, PATTERN),
             (SupportLang::TypeScript, RULE_ID, PATTERN),
             (SupportLang::Tsx, RULE_ID, PATTERN),
-        ]
+        ],
+        _ => return Err(io::Error::other("unknown source scan profile").into()),
     };
     Ok(definitions
         .iter()
@@ -258,10 +269,10 @@ fn scan_stream(mut input: impl Read) -> Result<Vec<u8>, Box<dyn Error>> {
             return Err(io::Error::other("invalid or duplicate scan member").into());
         }
         let language = language_for_tag(&member.language);
-        let member_profile = if language == Some(SupportLang::Python) {
-            PYTHON_PROFILE
-        } else {
-            NPM_PROFILE
+        let member_profile = match language {
+            Some(SupportLang::Python) => PYTHON_PROFILE,
+            Some(SupportLang::Go) => GO_PROFILE,
+            _ => NPM_PROFILE,
         };
         // The caller independently checks the profile against its verified
         // inventory. A single v3 report describes exactly one profile.
@@ -448,6 +459,8 @@ mod tests {
         for (first, second) in [
             ("javascript", "python"),
             ("python", "typescript"),
+            ("go", "javascript"),
+            ("python", "go"),
             ("python", "unknown"),
         ] {
             let mut mixed = batch(first, "");
@@ -456,6 +469,73 @@ mod tests {
             mixed.members.push(other);
             let error = scan_stream(envelope(mixed).as_slice()).unwrap_err();
             assert!(error.to_string().contains("mix report profiles"));
+        }
+    }
+
+    #[test]
+    fn go_report_binds_exact_members_and_distinguishes_incomplete_source() {
+        let run = "run_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let subject = "a".repeat(64);
+        let matched = br#"exec.Command("sh", "-c", os.Getenv("FIXTURE"))"#;
+        let samples: &[(&str, &[u8], Status, bool)] = &[
+            (
+                "matching.go",
+                b"package fixture\nvar cmd = exec.Command(\"sh\", \"-c\", os.Getenv(\"FIXTURE\"))\n",
+                Status::Complete,
+                true,
+            ),
+            (
+                "separate-arguments.go",
+                b"package fixture\nvar cmd = exec.Command(\"worker\", \"--value\", os.Getenv(\"FIXTURE\"))\n",
+                Status::Complete,
+                false,
+            ),
+            (
+                "constant-command.go",
+                b"package fixture\nvar cmd = exec.Command(\"sh\", \"-c\", \"fixed\")\n",
+                Status::Complete,
+                false,
+            ),
+            (
+                "broken.go",
+                b"package fixture\nvar cmd = (",
+                Status::ParseIncomplete,
+                false,
+            ),
+            (
+                "encoding.go",
+                b"package fixture\n// \xff",
+                Status::EncodingIncomplete,
+                false,
+            ),
+        ];
+        let mut input = Vec::new();
+        write_frame(&mut input, serde_json::json!({"schema": SCHEMA, "run": run}));
+        for &(member, body, _, _) in samples {
+            write_frame(
+                &mut input,
+                serde_json::json!({
+                    "member": member, "subject": subject, "language": "go", "size": body.len(),
+                }),
+            );
+            input.extend_from_slice(body);
+        }
+        input.extend_from_slice(&[0; 4]);
+        let result = scan_stream(input.as_slice()).unwrap();
+        let report: TestReport = serde_json::from_slice(&result).unwrap();
+        assert_eq!(report.profile, GO_PROFILE);
+        assert_eq!(report.members.len(), samples.len());
+        for (&(member, body, status, want_match), row) in samples.iter().zip(&report.members) {
+            let digest = format!("{:x}", Sha256::digest(body));
+            let binding = ["helox.source-member/v3", run, &subject, member, "go", &digest];
+            assert_eq!(row.key, format!("{:x}", Sha256::digest(binding.join("\0"))));
+            assert_eq!(row.status, status as u8, "{member}");
+            assert_eq!(row.findings.len(), usize::from(want_match), "{member}");
+            if want_match {
+                let finding = &row.findings[0];
+                assert_eq!(finding.rule, GO_RULE_ID);
+                assert_eq!(&body[finding.bytes.clone()], matched);
+            }
         }
     }
 
