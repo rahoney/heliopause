@@ -36,11 +36,11 @@ func newNPMArtifactInspector(ctx context.Context, intake string, executor *hostt
 	if err != nil {
 		return nil, err
 	}
-	scan, supply, available, err := sourceContentScanner(ctx, executor, observer)
+	scan, supply, err := sourceContentScanner(ctx, executor, observer, true)
 	if err != nil {
 		return nil, err
 	}
-	if !available {
+	if scan == nil {
 		return inspector, nil
 	}
 	return inspector.WithSourceContent(scan, supply)
@@ -51,38 +51,45 @@ func newPyPIStaticInspector(ctx context.Context, intake string, target artifactp
 	if err != nil {
 		return nil, err
 	}
-	scan, supply, available, err := sourceContentScanner(ctx, executor, observer)
+	scan, supply, err := sourceContentScanner(ctx, executor, observer, false)
 	if err != nil {
 		return nil, err
 	}
-	if !available {
+	if scan == nil {
 		return inspector, nil
 	}
 	return inspector.WithSourceContent(scan, supply)
 }
 
-func sourceContentScanner(ctx context.Context, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (func(context.Context, io.Reader) ([]byte, error), domain.ContentDigest, bool, error) {
+func sourceContentScanner(ctx context.Context, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor, allowLegacyNPM bool) (func(context.Context, io.Reader) ([]byte, error), domain.ContentDigest, error) {
 	lease, _ := ctx.Value(commandRuntimeKey{}).(*releaseactivation.RuntimeLease)
 	if lease == nil {
-		return nil, domain.ContentDigest{}, false, nil
+		return nil, domain.ContentDigest{}, nil
 	}
 	installed, err := lease.Installed()
 	if err != nil {
-		return nil, domain.ContentDigest{}, false, err
+		return nil, domain.ContentDigest{}, err
 	}
 	if !installed.Manifest().HasSourceScanner() {
-		return nil, domain.ContentDigest{}, false, nil
+		return nil, domain.ContentDigest{}, nil
 	}
-	image := installed.SourceScannerImage()
+	return newSourceContentScanner(executor, observer, installed.SourceScannerImage(), allowLegacyNPM)
+}
+
+func newSourceContentScanner(executor *hosttool.Executor, observer *sandbox.ObserverSupervisor, image runtimeidentity.SourceScannerImage, allowLegacyNPM bool) (func(context.Context, io.Reader) ([]byte, error), domain.ContentDigest, error) {
+	// The fixed rc.10 image only implements the npm profile.
+	if !allowLegacyNPM && image.ArchiveSHA256 == runtimeidentity.SourceScannerArchiveSHA256 {
+		return nil, domain.ContentDigest{}, nil
+	}
 	supply, err := domain.NewSHA256Digest(image.ArchiveSHA256)
 	if err != nil {
-		return nil, domain.ContentDigest{}, false, err
+		return nil, domain.ContentDigest{}, err
 	}
 	scan, err := sandbox.NewProtectedSourceScanner(executor, observer, image)
 	if err != nil {
-		return nil, domain.ContentDigest{}, false, err
+		return nil, domain.ContentDigest{}, err
 	}
-	return scan, supply, true, nil
+	return scan, supply, nil
 }
 
 func installationAndHostChecks(ctx context.Context, root string) (checks []cli.DoctorCheck) {

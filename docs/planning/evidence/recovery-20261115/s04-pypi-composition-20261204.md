@@ -17,3 +17,15 @@
 - PyPI source-content 및 Bootstrap의 Python/UV/pipx 표적 시험 통과. Darwin arm64의 Bootstrap 시험 빌드 통과. `git diff --check` 통과.
 
 이 결과는 **WIRED 후보 / QUALIFIED=NO / ACCEPTANCE_CLOSED=NO**다. 서명된 v3 공급물로 실제 pip/UV/UV project/UV run/pipx run에서 정상·의심·불완전 보고 및 승격 거부를 재현하지 않았다. CI #506의 PyTorch CPU·cu126·cu130·cu132 성공은 이 연결 전 제품 tree의 결과다. 보존 CPU 설치 inventory의 `.py` 4,973개/89,628,591 bytes는 전체 graph 계측이며 scanner 작업별 실제 소요·파싱·보고 완결성의 증거가 아니다. D1의 최종 필수 검사 적용·profile/Policy 결정과 전체 S04 수용은 계속 열려 있다. PR 병합·새 hosted CI·서명 배포는 실행하지 않았다.
+
+## rc.10 공급 호환성
+
+| 경계 | 성공 기준선 | `c0f70c93`에서 드러난 차이 | 교정 |
+| --- | --- | --- | --- |
+| 기존 PyPI 및 PyTorch | CI #506의 기존 경로에서 CPU·cu126·cu130·cu132 통과 | 새 bootstrap이 rc.10의 npm 전용 검사기에도 Python 프로필을 요구 | SHA-256이 기존 npm 전용 archive와 같을 때 기존 PyPI 검사 계획을 사용 |
+| rc.10 npm | `1a60c521` 공식 릴리스의 실제 설치·갱신과 이미지 부재 시 반입 거부 | 같은 scanner 생성 함수를 공유 | 기존 npm 공급 선택을 유지하고 선택된 공급은 보호 실행기 생성 실패를 그대로 반환 |
+| 새 통합 공급 | `25417518` 로컬 worker 및 `8d7bc9dc` 릴리스별 신원 검증 | 설치된 통합 공급으로 Python을 호출할 종단 근거가 필요 | 통합 공급의 보호 실행을 필수로 유지하고 실패를 기존 정적 검사로 대체하지 않음 |
+
+보존 archive SHA-256 `54199f9f9f7a76e00260c4b1ae11de875c2c3385c57b9db20a5c4b051b349745`를 확인했다. 추출한 worker SHA-256은 `37727996ac023401de51f00a4ca1dc73523ae48eb0477a13e707e38d8d0aabd4`다. 같은 v3 프레임으로 정상 JS `const sample = 1;`와 Python `sample = 1`을 전달했다. 각각 상태 0과 3을 반환했으며 두 보고서 모두 npm 프로필이었다. 실행 후 임시 worker 경로의 부재를 확인했다. 4,994,096 논리 바이트와 4,997,120 할당 바이트를 회수했다.
+
+호환 분기를 제거한 임시 overlay에서 새 표적 시험이 실패했다. 교정본에서 구형 공급의 Python 제외, 구형 npm 및 릴리스별 Python의 보호 실행기 필수 경계를 통과했다. Bootstrap·npm·PyPI·releaseinstall·sandbox의 관련 기존 시험도 통과했다. 구형 공급에 새 검사 적용을 좁히는 교정이며 신규 D1 정책 수용은 별도다.
