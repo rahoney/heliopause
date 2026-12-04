@@ -48,7 +48,13 @@ func (i *Inspector) Inspect(ctx context.Context, artifact domain.AcquiredArtifac
 	id, _ := domain.NewEvidenceID("terraform-provider-static-result")
 	summary := "Provider ZIP rejected by bounded path/type/size/CRC/ELF inspection."
 	if archiveErr == nil {
-		summary = fmt.Sprintf("Bounded complete ZIP/CRC and Linux amd64 ELF checked; h1=%s; zh=%s; executable SHA256=%s.", contents.H1, contents.ZH, contents.ExecutableDigest)
+		permissions := contents.ELFPermissions
+		summary = fmt.Sprintf(
+			"Bounded complete ZIP/CRC and Linux amd64 ELF checked; h1=%s; zh=%s; executable SHA256=%s. "+
+				"ELF header flags: executable PT_LOAD=%d, writable and executable PT_LOAD=%d, PT_GNU_STACK headers=%d, executable PT_GNU_STACK headers=%d.",
+			contents.H1, contents.ZH, contents.ExecutableDigest,
+			permissions.ExecutableLoads, permissions.WritableExecutableLoads, permissions.StackHeaders, permissions.ExecutableStackHeaders,
+		)
 	}
 	evidence, e := domain.NewEvidence(id, checkID, artifact.Identity(), artifact.Digest(), "terraform-provider-static", summary)
 	if e != nil {
