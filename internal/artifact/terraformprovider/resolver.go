@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rahoney/heliopause/internal/artifact/publichttp"
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
 
@@ -32,7 +33,7 @@ func NewPublicResolver() (*Resolver, error) {
 		return nil, errors.New("terraform Registry endpoint is invalid")
 	}
 	return newResolver(endpoint, &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{
-		Proxy: nil, ForceAttemptHTTP2: true, MaxIdleConns: 2, MaxIdleConnsPerHost: 2,
+		Proxy: nil, DialContext: publichttp.DialContext, ForceAttemptHTTP2: true, MaxIdleConns: 2, MaxIdleConnsPerHost: 2,
 		IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second,
 	}})
 }
@@ -169,9 +170,9 @@ func (r *Resolver) readJSON(ctx context.Context, relative string, limit int64) (
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "helox/0")
-	response, err := r.client.Do(request)
+	response, err := publichttp.Do(r.client, request)
 	if err != nil {
-		return nil, errors.Join(errors.New("request terraform Registry metadata"), ctx.Err())
+		return nil, errors.Join(errors.New("request terraform Registry metadata"), err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || response.ContentLength > limit || (response.Header.Get("Content-Type") != "application/json" && !strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "application/json;")) {

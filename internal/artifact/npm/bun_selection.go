@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rahoney/heliopause/internal/artifact/publichttp"
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
 
@@ -139,13 +140,13 @@ func (r *Resolver) requestBunMetadata(request *http.Request) (*http.Response, er
 		GotFirstResponseByte: func() { startedResponse.Store(true) },
 	}
 	ctx := request.Context()
-	response, err := r.client.Do(request.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	response, err := publichttp.Do(r.client, request.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	var timeout net.Error
 	if err == nil || response != nil || ctx.Err() != nil || !http2.Load() ||
 		!wroteRequest.Load() || startedResponse.Load() || !errors.As(err, &timeout) || !timeout.Timeout() {
 		return response, err
 	}
-	response, retryErr := r.client.Do(request)
+	response, retryErr := publichttp.Do(r.client, request)
 	if retryErr != nil {
 		return response, errors.Join(err, retryErr)
 	}

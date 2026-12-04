@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -70,6 +71,25 @@ func TestResolveExactVersionAndTag(t *testing.T) {
 				t.Fatalf("resolved target = %#v", resolved)
 			}
 		})
+	}
+}
+
+func TestResolveRecoversOneConnectTimeoutBeforeMetadata(t *testing.T) {
+	const registryURL = "https://registry.test/"
+	calls := 0
+	resolver := newTestResolver(t, registryURL, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		calls++
+		if request.Method != http.MethodGet || request.URL.Path != "/tiny" {
+			t.Fatalf("unexpected request: %s %s", request.Method, request.URL.Path)
+		}
+		if calls == 1 {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
+		}
+		return response(http.StatusOK, "application/json", metadataJSON(registryURL, "tiny", "1.2.3", "latest")), nil
+	}))
+	resolved, err := resolver.Resolve(context.Background(), mustReference(t, "tiny@1.2.3"))
+	if err != nil || resolved.Identity().Version() != "1.2.3" || calls != 2 {
+		t.Fatalf("Resolve() = %#v, %v; calls=%d", resolved, err, calls)
 	}
 }
 

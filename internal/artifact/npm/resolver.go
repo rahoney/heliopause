@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rahoney/heliopause/internal/artifact/publichttp"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 )
@@ -58,6 +59,7 @@ func NewPublicResolver(intakeRoot string) (*Resolver, error) {
 		},
 		Transport: &http.Transport{
 			Proxy:                 nil,
+			DialContext:           publichttp.DialContext,
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          4,
 			MaxIdleConnsPerHost:   2,
@@ -229,7 +231,7 @@ func (r *Resolver) downloadTarball(ctx context.Context, rawURL string, directory
 	if err != nil {
 		return "", domain.ContentDigest{}, "", 0, fmt.Errorf("create npm tarball request: %w", err)
 	}
-	response, err := r.client.Do(request)
+	response, err := publichttp.Do(r.client, request)
 	if err != nil {
 		return "", domain.ContentDigest{}, "", 0, fmt.Errorf("request npm tarball: %w", err)
 	}
@@ -469,7 +471,7 @@ func (r *Resolver) fetchMetadataBody(ctx context.Context, packageName, version s
 	}
 	request.Header.Set("Accept", accept)
 	request.Header.Set("User-Agent", "helox/0")
-	do := r.client.Do
+	do := func(request *http.Request) (*http.Response, error) { return publichttp.Do(r.client, request) }
 	if retryBunHeaders {
 		do = r.requestBunMetadata
 	}
