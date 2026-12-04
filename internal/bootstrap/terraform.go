@@ -10,6 +10,7 @@ import (
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/evidence/local"
+	"github.com/rahoney/heliopause/internal/hosttool"
 	inspectionterraform "github.com/rahoney/heliopause/internal/inspection/terraformprovider"
 	"github.com/rahoney/heliopause/internal/policy"
 	"github.com/rahoney/heliopause/internal/promotion"
@@ -32,7 +33,7 @@ func (a terraformProjectMutationAdapter) Begin(ctx context.Context, install doma
 	return a.promoter.Begin(ctx, install)
 }
 
-func newTerraformServices(executor sandbox.TrustedExecutor, observer sandbox.TraceObserver) (*application.TerraformInitService, *terraformUpgradeAdapter, error) {
+func newTerraformServices(ctx context.Context, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (*application.TerraformInitService, *terraformUpgradeAdapter, error) {
 	base, err := os.UserCacheDir()
 	if err != nil {
 		return nil, nil, err
@@ -47,7 +48,7 @@ func newTerraformServices(executor sandbox.TrustedExecutor, observer sandbox.Tra
 	if err != nil {
 		return nil, nil, err
 	}
-	backend, err := sandbox.NewLinuxTerraformProviderBackend(intake, executor, observer, newObservationResourceAdapter())
+	backend, err := sandbox.NewLinuxTerraformProviderBackend(intake, executor, observer.Observer(), newObservationResourceAdapter())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -66,6 +67,24 @@ func newTerraformServices(executor sandbox.TrustedExecutor, observer sandbox.Tra
 	cache, err := promotion.NewTerraformVerifiedCache(intake, evidenceRoot, filepath.Join(root, "terraform-verified-cache"), evidence)
 	if err != nil {
 		return nil, nil, err
+	}
+	scan, supply, err := sourceContentScanner(ctx, executor, observer, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if scan != nil {
+		configuration, err := inspectionterraform.NewConfigurationInspector(scan, supply)
+		if err != nil {
+			return nil, nil, err
+		}
+		inspection, err = inspection.WithControlInspection(artifactterraform.ConfigurationControl, configuration.ExpectedCheck(), configuration.Inspect)
+		if err != nil {
+			return nil, nil, err
+		}
+		cache, err = cache.WithConfigurationCheck(configuration.ExpectedCheck().ProfileDigest())
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	promoter, err := promotion.NewTerraformProjectPromotion(cache, filepath.Join(root, "terraform-projects"))
 	if err != nil {

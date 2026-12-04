@@ -1,0 +1,4 @@
+{"mount_namespaces": 8, "references": [], "errors": []}
+allocated 510074880	/tmp/haa-ci502-bun.sfa7kxe6
+logical 495267387	/tmp/haa-ci502-bun.sfa7kxe6
+probe_path_absent=true

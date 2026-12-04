@@ -109,16 +109,16 @@ type WheelInspection struct {
 
 // InspectWheel validates one selected wheel without extracting or executing it.
 func InspectWheel(reader io.ReaderAt, size int64, filename, declaredSHA256 string, target WheelTarget, limits WheelLimits) (WheelInspection, error) {
-	return inspectWheel(reader, size, filename, declaredSHA256, target, limits, false)
+	return inspectWheel(reader, size, filename, declaredSHA256, target, limits, false, nil)
 }
 
 // InspectWheelForSource permits PyTorch's canonical PEP 440 local build
 // suffixes while retaining the ordinary PyPI parser's stricter contract.
 func InspectWheelForSource(reader io.ReaderAt, size int64, filename, declaredSHA256 string, target WheelTarget, limits WheelLimits, source domain.SourceID) (WheelInspection, error) {
-	return inspectWheel(reader, size, filename, declaredSHA256, target, limits, IsPyTorchSource(source))
+	return inspectWheel(reader, size, filename, declaredSHA256, target, limits, IsPyTorchSource(source), nil)
 }
 
-func inspectWheel(reader io.ReaderAt, size int64, filename, declaredSHA256 string, target WheelTarget, limits WheelLimits, allowLocalVersion bool) (WheelInspection, error) {
+func inspectWheel(reader io.ReaderAt, size int64, filename, declaredSHA256 string, target WheelTarget, limits WheelLimits, allowLocalVersion bool, capture *pythonSourceCapture) (WheelInspection, error) {
 	if reader == nil || size <= 0 || filename == "" || !validSHA256(declaredSHA256) || limits.MaxCompressed <= 0 || limits.MaxUncompressed <= 0 || limits.MaxFiles <= 0 || limits.MaxMetadata <= 0 {
 		return WheelInspection{}, wheelValidation(WheelValidationOther)
 	}
@@ -190,6 +190,11 @@ func inspectWheel(reader io.ReaderAt, size int64, filename, declaredSHA256 strin
 	}
 	info.ObservedSHA256 = observed
 	info.DeclaredSHA256 = declaredSHA256
+	if capture != nil {
+		if err := capture.readWheel(info.Files, seen); err != nil {
+			return WheelInspection{}, err
+		}
+	}
 	return info, nil
 }
 

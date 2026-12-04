@@ -117,6 +117,12 @@ lock이 바뀌었거나 구성요소를 입증할 수 없으면, 완전한 검�
 교체를 거부한다. 누락 구성요소를 latest로 보충하거나 host config를 release 내용으로
 덮지 않는다. 현재 release asset set에 없는 runsc를 이미 제공한다고 가정하지 않는다.
 
+소스 검사기는 signed manifest의 archive SHA-256·크기에 묶인다. v2에는 기존 고정
+공급이 적용되며 v3에서는 검증된 단일 worker archive에서 Docker config·manifest·layer
+신원을 계산한다. 이전과 후보의 이미지 모두 해당 release의 신원으로 확인한다. 보호
+업데이트에서 검사기 이미지가 아직 준비되지 않았으면 후보 health가 실패한다. 관리자
+이미지 준비 절차는 [Native 최초 설치 인계](./08-native-bootstrap.md)를 따른다.
+
 `.deb`/`.rpm` 소유 설치는 package database와 소유권을 유지해야 한다. native 관리
 설치와 기존 OS package 설치를 같은 경로에서 무조건 덮지 않는다. package-manager
 coexistence/migration의 검증 전에는 해당 설치 종류의 자동 갱신을 거부한다.

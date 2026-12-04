@@ -58,6 +58,9 @@ func (M4) EvaluateProjectSet(set domain.InspectedProjectSet) (domain.PolicyDecis
 			return m4Decision(domain.DecisionBlock, "M4_DEPENDENCY_BLOCKED")
 		}
 	}
+	if control, present := set.ControlInspection(); present && !control.Passed() {
+		return m4Decision(domain.DecisionManualReview, "M4_PROJECT_CONTROL_REVIEW_REQUIRED")
+	}
 	if set.Snapshot().Source().String() == "npm" {
 		unknown := false
 		for _, inspection := range set.Inspections() {

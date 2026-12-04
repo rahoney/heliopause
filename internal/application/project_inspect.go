@@ -30,8 +30,11 @@ type projectSelectionAwareInspection interface {
 // ProjectInspectService reuses the existing per-entry acquire/verify/inspect/
 // Evidence/Policy/run lifecycle for each exact project snapshot dependency.
 type ProjectInspectService struct {
-	entry  *InstallInspectService
-	policy ProjectSetPolicy
+	entry          *InstallInspectService
+	policy         ProjectSetPolicy
+	controlName    string
+	controlCheck   domain.CheckRequirement
+	inspectControl func(context.Context, domain.RunID, domain.ResolvedArtifactIdentity, domain.ProjectControlFile) (domain.InspectionReport, error)
 }
 
 // ProjectPolicyFailure preserves the completed, trusted inspection facts and
@@ -57,6 +60,18 @@ func NewProjectInspectService(artifact ports.Artifact, verifier ports.Verificati
 	return &ProjectInspectService{entry: entry, policy: setPolicy}, nil
 }
 
+// WithControlInspection declares a required check on the selected control.
+// Each selected project supplies the exact frozen control to this inspector.
+func (s *ProjectInspectService) WithControlInspection(name string, expected domain.CheckRequirement, inspect func(context.Context, domain.RunID, domain.ResolvedArtifactIdentity, domain.ProjectControlFile) (domain.InspectionReport, error)) (*ProjectInspectService, error) {
+	if s == nil || s.entry == nil || s.inspectControl != nil || name == "" || inspect == nil ||
+		expected.Kind() != domain.CheckInspection || !expected.Required() || expected.ProfileDigest().String() == "" {
+		return nil, errors.New("project configuration requires a declared control inspection")
+	}
+	configured := *s
+	configured.controlName, configured.controlCheck, configured.inspectControl = name, expected, inspect
+	return &configured, nil
+}
+
 func (s *ProjectInspectService) InspectProject(ctx context.Context, snapshot domain.ProjectDependencySnapshot) (domain.ProjectVerifiedSet, error) {
 	return s.inspectProject(ctx, snapshot, nil)
 }
@@ -74,6 +89,9 @@ func (s *ProjectInspectService) inspectProject(ctx context.Context, snapshot dom
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.ProjectVerifiedSet{}, err
+	}
+	if s.inspectControl != nil && selection == nil {
+		return domain.ProjectVerifiedSet{}, errors.New("configured project control inspection needs a frozen selection")
 	}
 	operation, err := s.entry.newOperationID()
 	if err != nil {
@@ -118,6 +136,12 @@ func (s *ProjectInspectService) inspectProject(ctx context.Context, snapshot dom
 	if err != nil {
 		return domain.ProjectVerifiedSet{}, err
 	}
+	if s.inspectControl != nil {
+		set, err = s.inspectSelectedControl(ctx, set, *selection)
+		if err != nil {
+			return domain.ProjectVerifiedSet{}, fmt.Errorf("inspect selected project control: %w", err)
+		}
+	}
 	decision, err := s.policy.EvaluateProjectSet(set)
 	if err != nil {
 		return domain.ProjectVerifiedSet{}, fmt.Errorf("evaluate project set Policy: %w", err)
@@ -126,4 +150,34 @@ func (s *ProjectInspectService) inspectProject(ctx context.Context, snapshot dom
 		return domain.ProjectVerifiedSet{}, &ProjectPolicyFailure{inspected: set, decision: decision}
 	}
 	return domain.NewProjectVerifiedSet(set, decision)
+}
+
+func (s *ProjectInspectService) inspectSelectedControl(ctx context.Context, set domain.InspectedProjectSet, selection domain.ProjectDependencyUpdate) (domain.InspectedProjectSet, error) {
+	var frozen domain.ProjectControlFile
+	for _, control := range selection.SelectedControls() {
+		if control.Name() == s.controlName {
+			frozen = control
+			break
+		}
+	}
+	if !frozen.Present() {
+		return domain.InspectedProjectSet{}, errors.New("required selected project control is missing")
+	}
+	identity, err := set.Snapshot().ControlSubject(frozen.Name())
+	if err != nil {
+		return domain.InspectedProjectSet{}, err
+	}
+	run, err := s.entry.newRunID()
+	if err != nil {
+		return domain.InspectedProjectSet{}, err
+	}
+	report, err := s.inspectControl(ctx, run, identity, frozen)
+	if err != nil {
+		return domain.InspectedProjectSet{}, err
+	}
+	references, err := s.entry.evidence.Record(ctx, run, report.Evidence(), report.Executions()...)
+	if err != nil {
+		return domain.InspectedProjectSet{}, err
+	}
+	return set.WithControlInspection(frozen.Name(), run, s.controlCheck, report, references)
 }

@@ -68,7 +68,7 @@ func bootstrapChecksFixture(t *testing.T, set nativeBootstrapSet) bootstrapCheck
 		},
 		self: func(nativeBootstrapSet) error { return nil },
 		installed: func(_ context.Context, record registration) (InstalledRelease, error) {
-			return InstalledRelease{record, set.release.manifest, set.proof}, nil
+			return InstalledRelease{record: record, manifest: set.release.manifest, proof: set.proof}, nil
 		},
 		installer: func(nativeBootstrapSet) (*releaseinstall.Installer, error) {
 			return releaseinstall.NewSystemInstaller(operationVerifier{})
@@ -275,7 +275,7 @@ func TestInitialNativeFilesInDisposableNamespace(t *testing.T) {
 			if len(kind) <= 8 || kind[:8] != "cleanup-" {
 				return
 			}
-			installed := InstalledRelease{set.record, set.release.manifest, set.proof}
+			installed := InstalledRelease{record: set.record, manifest: set.release.manifest, proof: set.proof}
 			if err := cleanupBootstrapSource(ctx, installed); err == nil {
 				t.Fatal("fabricated installed set passed production cleanup SDK")
 			}

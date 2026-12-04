@@ -5,7 +5,10 @@ package cargo
 import (
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	artifactcargo "github.com/rahoney/heliopause/internal/artifact/cargo"
 	"github.com/rahoney/heliopause/internal/core/domain"
@@ -23,6 +26,10 @@ func NewStaticInspector(intakeRoot string) (*StaticInspector, error) {
 }
 
 func (i *StaticInspector) Inspect(ctx context.Context, artifact domain.AcquiredArtifact) (domain.InspectionReport, error) {
+	return i.inspect(ctx, artifact, nil)
+}
+
+func (i *StaticInspector) inspect(ctx context.Context, artifact domain.AcquiredArtifact, collect func(string, []byte) error) (domain.InspectionReport, error) {
 	if i == nil || ctx == nil {
 		return domain.InspectionReport{}, errors.New("cargo inspection request is invalid")
 	}
@@ -33,9 +40,18 @@ func (i *StaticInspector) Inspect(ctx context.Context, artifact domain.AcquiredA
 	if err != nil {
 		return domain.InspectionReport{}, err
 	}
-	_, archiveErr := artifactcargo.ArchiveFiles(body, artifact.Identity())
+	files, archiveErr := artifactcargo.ArchiveFiles(body, artifact.Identity())
 	if err := ctx.Err(); err != nil {
 		return domain.InspectionReport{}, err
+	}
+	if archiveErr == nil && collect != nil {
+		for _, name := range slices.Sorted(maps.Keys(files)) {
+			if strings.HasSuffix(name, ".rs") {
+				if err := collect(name, files[name]); err != nil {
+					return domain.InspectionReport{}, err
+				}
+			}
+		}
 	}
 	checkID, _ := domain.NewCheckID("cargo-crate-static")
 	profile, _ := domain.CheckProfileDigest(checkProfileName, "")

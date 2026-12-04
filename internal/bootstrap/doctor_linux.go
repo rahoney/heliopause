@@ -12,7 +12,7 @@ import (
 	"github.com/rahoney/heliopause/internal/sandbox"
 )
 
-func doctorHostChecks(ctx context.Context, withScanner bool) (checks []cli.DoctorCheck) {
+func doctorHostChecks(ctx context.Context, scanner runtimeidentity.SourceScannerImage) (checks []cli.DoctorCheck) {
 	responder := cli.DoctorCheck{Name: "sandbox-responder", Detail: "SANDBOX_RESPONDER_UNAVAILABLE"}
 	if sandbox.CheckResponderSource(ctx) == nil {
 		responder.Healthy, responder.Detail = true, "OK"
@@ -20,7 +20,7 @@ func doctorHostChecks(ctx context.Context, withScanner bool) (checks []cli.Docto
 	executor, err := hosttool.NewSystem(ctx)
 	if err != nil {
 		checks = []cli.DoctorCheck{{Name: "trusted-host-runtime", Detail: "TRUSTED_HOST_RUNTIME_UNAVAILABLE"}, {Name: "observer-helper", Detail: "OBSERVER_HELPER_UNAVAILABLE"}, {Name: "network-policy-service", Detail: "NETWORK_POLICY_SERVICE_UNAVAILABLE"}, responder, {Name: "runtime-images", Detail: "RUNTIME_IMAGES_UNAVAILABLE"}}
-		if withScanner {
+		if scanner.Valid() {
 			checks = append(checks, cli.DoctorCheck{Name: "source-scanner-image", Detail: "SOURCE_SCANNER_IMAGE_UNAVAILABLE"})
 		}
 		return checks
@@ -48,9 +48,9 @@ func doctorHostChecks(ctx context.Context, withScanner bool) (checks []cli.Docto
 	} else {
 		checks = append(checks, cli.DoctorCheck{Name: "runtime-images", Healthy: true, Detail: "OK"})
 	}
-	if withScanner {
+	if scanner.Valid() {
 		check := cli.DoctorCheck{Name: "source-scanner-image", Detail: "SOURCE_SCANNER_IMAGE_UNAVAILABLE"}
-		if sandbox.CheckSourceScannerImage(ctx, executor) == nil {
+		if sandbox.CheckSourceScannerImage(ctx, executor, scanner) == nil {
 			check.Healthy, check.Detail = true, "OK"
 		}
 		checks = append(checks, check)

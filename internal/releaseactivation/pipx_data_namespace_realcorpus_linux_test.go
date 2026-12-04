@@ -314,7 +314,7 @@ func TestPipxBootstrapCopyRecoveryAndCleanupInDisposableNamespace(t *testing.T) 
 			if _, err := AcquireRuntimeLease(ctx); !errors.Is(err, ErrTransition) {
 				t.Fatal("unregistered files enabled runtime", err)
 			}
-			installed := InstalledRelease{set.record, set.release.manifest, set.proof}
+			installed := InstalledRelease{record: set.record, manifest: set.release.manifest, proof: set.proof}
 			if err := cleanupBootstrapSource(ctx, installed); err == nil {
 				t.Fatal("mock installed proof passed production cleanup SDK")
 			}

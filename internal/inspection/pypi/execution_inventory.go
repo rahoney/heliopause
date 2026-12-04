@@ -31,94 +31,112 @@ func (i *StaticInspector) ReadConsoleExecutionInventory(ctx context.Context, art
 	if ctx.Err() != nil || i == nil || artifact.Identity().Source() != artifactpypi.PublicPyPIProfile().Source() || artifact.Identity().Variant() != "wheel" || artifact.SizeBytes() == 0 || artifact.SizeBytes() > uint64(limits.MaxCompressed) {
 		return inventory, errors.New("console inventory requires a bounded acquired public wheel")
 	}
+	err = i.withMeasuredIntakeRun(artifact, func(run *os.Root, filenameRecord, archiveName string) error {
+		filenameBytes, err := readConsoleIntakeSnapshot(ctx, run, filenameRecord, 512, 0)
+		if err != nil {
+			return err
+		}
+		filename := string(filenameBytes)
+		variant, ok := pypiVariant(filename)
+		if !ok || variant != "wheel" || strings.ContainsAny(filename, `/\`) {
+			return errors.New("console intake filename is invalid")
+		}
+		body, err := readConsoleIntakeSnapshot(ctx, run, archiveName, limits.MaxCompressed, artifact.SizeBytes())
+		if err != nil {
+			return err
+		}
+		// Parser passes observe the same owned bytes if the intake later changes.
+		inventory, err = artifactpypi.InspectConsoleExecutionWheel(artifact, bytes.NewReader(body), filename, i.target, limits)
+		return err
+	})
+	return inventory, err
+}
+
+func (i *StaticInspector) withMeasuredIntakeRun(artifact domain.AcquiredArtifact, inspect func(*os.Root, string, string) error) (err error) {
 	directory, filenameRecord, archiveName, err := i.artifactLocation(artifact)
 	if err != nil {
-		return inventory, err
+		return err
 	}
 	before, err := os.Lstat(i.intakeRoot)
 	if err != nil || !before.IsDir() {
-		return inventory, errors.New("console intake root is not a real directory")
+		return errors.New("PyPI intake root is not a real directory")
 	}
 	root, err := os.OpenRoot(i.intakeRoot)
 	if err != nil {
-		return inventory, err
+		return err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	opened, err := root.Stat(".")
 	if err != nil || !os.SameFile(before, opened) {
-		return inventory, errors.New("console intake root changed while opening")
+		return errors.New("PyPI intake root changed while opening")
 	}
 	relative, err := filepath.Rel(i.intakeRoot, directory)
 	if err != nil {
-		return inventory, err
+		return err
 	}
 	runInfo, err := root.Lstat(relative)
 	if err != nil || !runInfo.IsDir() {
-		return inventory, errors.New("console intake Run is not a real directory")
+		return errors.New("PyPI intake Run is not a real directory")
 	}
 	run, err := root.OpenRoot(relative)
 	if err != nil {
-		return inventory, err
+		return err
 	}
 	defer func() { err = errors.Join(err, run.Close()) }()
 	opened, err = run.Stat(".")
 	if err != nil || !os.SameFile(runInfo, opened) {
-		return inventory, errors.New("console intake Run changed while opening")
+		return errors.New("PyPI intake Run changed while opening")
 	}
-	filenameBytes, err := readConsoleIntakeSnapshot(ctx, run, filenameRecord, 512, 0)
-	if err != nil {
-		return inventory, err
-	}
-	filename := string(filenameBytes)
-	variant, ok := pypiVariant(filename)
-	if !ok || variant != "wheel" || strings.ContainsAny(filename, `/\\`) {
-		return inventory, errors.New("console intake filename is invalid")
-	}
-	body, err := readConsoleIntakeSnapshot(ctx, run, archiveName, limits.MaxCompressed, artifact.SizeBytes())
-	if err != nil {
-		return inventory, err
-	}
-	// Every canonical parser pass observes the same owned bytes, even if intake
-	// is later modified. The parser measures the complete original archive.
-	inventory, err = artifactpypi.InspectConsoleExecutionWheel(artifact, bytes.NewReader(body), filename, i.target, limits)
-	if err != nil {
-		return inventory, err
+	if err := inspect(run, filenameRecord, archiveName); err != nil {
+		return err
 	}
 	current, err := root.Lstat(relative)
 	if err != nil || !os.SameFile(runInfo, current) || !current.IsDir() {
-		return inventory, errors.New("console intake Run identity changed during measurement")
+		return errors.New("PyPI intake Run identity changed during measurement")
 	}
-	return inventory, nil
+	return nil
 }
 
 func readConsoleIntakeSnapshot(ctx context.Context, root *os.Root, name string, limit int64, expected uint64) (body []byte, err error) {
+	err = withMeasuredIntakeFile(root, name, limit, expected, func(file *os.File, size int64) error {
+		var err error
+		body, err = io.ReadAll(io.LimitReader(consoleContextReader{ctx, file}, size+1))
+		if err != nil {
+			return err
+		}
+		if int64(len(body)) != size {
+			return errors.New("PyPI intake member changed during snapshot")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func withMeasuredIntakeFile(root *os.Root, name string, limit int64, expected uint64, inspect func(*os.File, int64) error) (err error) {
 	before, err := root.Lstat(name)
 	if err != nil || !before.Mode().IsRegular() || before.Size() <= 0 || before.Size() > limit || (expected != 0 && uint64(before.Size()) != expected) {
-		return nil, errors.New("console intake member type or size is invalid")
+		return errors.New("PyPI intake member type or size is invalid")
 	}
 	file, err := root.Open(name)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer func() {
-		err = errors.Join(err, file.Close())
-		if err != nil {
-			body = nil
-		}
-	}()
+	defer func() { err = errors.Join(err, file.Close()) }()
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(before, opened) || !opened.Mode().IsRegular() || opened.Size() != before.Size() {
-		return nil, errors.New("console intake member changed while opening")
+		return errors.New("PyPI intake member changed while opening")
 	}
-	body, err = io.ReadAll(io.LimitReader(consoleContextReader{ctx, file}, limit+1))
-	if err != nil {
-		return nil, err
+	if err := inspect(file, before.Size()); err != nil {
+		return err
 	}
 	after, err := root.Lstat(name)
-	if err != nil || !os.SameFile(before, after) || !after.Mode().IsRegular() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) || int64(len(body)) != before.Size() {
-		return nil, errors.New("console intake member changed during snapshot")
+	if err != nil || !os.SameFile(before, after) || !after.Mode().IsRegular() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return errors.New("PyPI intake member changed during measurement")
 	}
-	return body, nil
+	return nil
 }
 
 type consoleContextReader struct {

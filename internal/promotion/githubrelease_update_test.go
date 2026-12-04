@@ -18,6 +18,7 @@ import (
 	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/evidence"
 	evidencelocal "github.com/rahoney/heliopause/internal/evidence/local"
+	"github.com/rahoney/heliopause/internal/inspection/content"
 	"github.com/rahoney/heliopause/internal/policy"
 )
 
@@ -85,12 +86,27 @@ func (f githubOwnershipFixture) bundle(t *testing.T, tag, asset string, payload 
 		}
 		facts = append(facts, fact)
 	}
+	plan := cacheFixturePlan(t, run, acquired, []string{"github-release-declared-sha256", "github-release-static"})
+	inventory, err := content.NewReleaseELFInventory(acquired).Report(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binaryChecks, err := content.ReleaseELFChecks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err = domain.NewCheckPlan(run, acquired, append(plan.Requirements(), binaryChecks...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks = append(checks, inventory.Executions()...)
+	facts = append(facts, inventory.Evidence()...)
 	refs, err := f.reader.Record(context.Background(), run, facts, checks...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	decision, _ := domain.NewPolicyDecision(domain.DecisionAllow, "m6-github-release", policy.M6PolicyVersion, []string{"M6_REQUIRED_CHECKS_COMPLETED"})
-	inspection, err := domain.NewDependencyInspection(nodeID, run, acquired, checks, refs, decision, cacheFixturePlan(t, run, acquired, []string{"github-release-declared-sha256", "github-release-static"}))
+	inspection, err := domain.NewDependencyInspection(nodeID, run, acquired, checks, refs, decision, plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,11 +600,22 @@ func TestGitHubHistoricalApprovalCannotBecomeNewPolicyCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	missing := current
+	missing.Evidence = missing.Evidence[:len(missing.Evidence)-1]
+	if err := fixture.p.verifyApproval(context.Background(), missing); err == nil {
+		t.Fatal("current approval accepted missing ELF signal evidence")
+	}
 	legacy := current
+	legacy.Checks = append([]githubApprovalCheck(nil), current.Checks[:2]...)
+	legacy.Evidence = append([]goCacheEvidence(nil), current.Evidence[:2]...)
+	legacy.EntryPolicyVersion = 2
+	legacy.SetPolicyVersion = 2
+	if err := fixture.p.verifyApproval(context.Background(), legacy); err != nil {
+		t.Fatal("profile-bound historical ownership cannot be read", err)
+	}
 	legacy.Schema = 1
 	legacy.EntryPolicyVersion = 1
 	legacy.SetPolicyVersion = 1
-	legacy.Checks = append([]githubApprovalCheck(nil), current.Checks...)
 	for index := range legacy.Checks {
 		legacy.Checks[index].ProfileSHA256 = ""
 	}

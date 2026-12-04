@@ -10,6 +10,7 @@ import (
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/evidence/local"
+	"github.com/rahoney/heliopause/internal/hosttool"
 	inspectiongo "github.com/rahoney/heliopause/internal/inspection/gomodule"
 	"github.com/rahoney/heliopause/internal/policy"
 	"github.com/rahoney/heliopause/internal/promotion"
@@ -89,7 +90,7 @@ func newGoModuleBuildService(executor sandbox.TrustedExecutor, observer sandbox.
 	return application.NewProjectBuildService(goProjectMutationAdapter{promoter}, verifier, inspector, evidence, policy.M3{}, domain.NewOperationID, domain.NewRunID)
 }
 
-func newGoModuleServices(resolver *sandbox.GoModuleResolver) (get *application.GoModuleGetService, download *application.GoModuleProjectResolutionService, upgrade *goUpgradeService, resultErr error) {
+func newGoModuleServices(ctx context.Context, resolver *sandbox.GoModuleResolver, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (get *application.GoModuleGetService, download *application.GoModuleProjectResolutionService, upgrade *goUpgradeService, resultErr error) {
 	cacheRoot, err := os.UserCacheDir()
 	if err != nil {
 		return nil, nil, nil, err
@@ -104,7 +105,7 @@ func newGoModuleServices(resolver *sandbox.GoModuleResolver) (get *application.G
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	inspector, err := inspectiongo.NewStaticInspector(intakeRoot)
+	inspector, err := newGoModuleInspector(ctx, intakeRoot, executor, observer)
 	if err != nil {
 		return nil, nil, nil, err
 	}

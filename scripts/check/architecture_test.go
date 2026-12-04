@@ -40,7 +40,7 @@ func TestValidateCurrentImports(t *testing.T) {
 		{ImportPath: modulePath + "/internal/verification/npm", Imports: []string{"crypto/subtle", modulePath + "/internal/core/domain"}},
 		{ImportPath: modulePath + "/internal/verification/pypi", Imports: []string{"crypto/subtle", modulePath + "/internal/core/domain"}},
 		{ImportPath: modulePath + "/internal/inspection/npm", Imports: []string{modulePath + "/internal/core/domain", modulePath + "/internal/core/ports"}},
-		{ImportPath: modulePath + "/internal/inspection/pypi", Imports: []string{modulePath + "/internal/artifact/pypi", modulePath + "/internal/core/domain", modulePath + "/internal/sandbox"}},
+		{ImportPath: modulePath + "/internal/inspection/pypi", Imports: []string{modulePath + "/internal/artifact/pypi", modulePath + "/internal/core/domain", modulePath + "/internal/sandbox", modulePath + "/internal/inspection/sourcewire"}},
 		{ImportPath: modulePath + "/internal/sandbox", Imports: []string{"os/exec", modulePath + "/internal/core/domain"}},
 		{ImportPath: modulePath + "/internal/testutil/fakeworkflow", Imports: []string{modulePath + "/internal/core/domain", modulePath + "/internal/core/ports"}},
 		{ImportPath: modulePath + "/scripts/check", Imports: []string{"os"}},
@@ -105,6 +105,26 @@ func TestValidateCurrentImportsScopesGitHubAdapterEdges(t *testing.T) {
 		findings := validateCurrentImports(modulePath, []packageMetadata{{ImportPath: modulePath + "/" + owner, Imports: []string{adapter}}})
 		if len(findings) != 1 || !strings.Contains(findings[0], "disallowed product package "+adapter) {
 			t.Fatal("GitHub concrete dependency escaped its adapter boundary", owner, findings)
+		}
+	}
+}
+
+func TestPublicHTTPImportIsScopedToPublicArtifactConsumers(t *testing.T) {
+	const modulePath = "example.test/project"
+	helper := modulePath + "/internal/artifact/publichttp"
+	for _, owner := range []string{
+		"internal/artifact/githubrelease", "internal/artifact/npm", "internal/artifact/pypi",
+		"internal/artifact/gomodule", "internal/artifact/cargo", "internal/artifact/terraformprovider",
+		"internal/verification/gomodule",
+	} {
+		if findings := validateCurrentImports(modulePath, []packageMetadata{{ImportPath: modulePath + "/" + owner, Imports: []string{helper}}}); len(findings) != 0 {
+			t.Fatalf("%s cannot use public HTTP boundary: %v", owner, findings)
+		}
+	}
+	for _, owner := range []string{"internal/core/domain", "internal/application", "internal/promotion"} {
+		findings := validateCurrentImports(modulePath, []packageMetadata{{ImportPath: modulePath + "/" + owner, Imports: []string{helper}}})
+		if len(findings) != 1 || !strings.Contains(findings[0], "disallowed product package "+helper) {
+			t.Fatalf("%s gained an unreviewed HTTP dependency: %v", owner, findings)
 		}
 	}
 }

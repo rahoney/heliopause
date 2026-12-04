@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rahoney/heliopause/internal/artifact/publichttp"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 )
@@ -43,7 +44,7 @@ func NewPublicClient(intakeRoot string) (*Client, error) {
 	}
 	client := &http.Client{Timeout: 0, Transport: &http.Transport{
 		Proxy: nil, ForceAttemptHTTP2: true, MaxIdleConns: 4, MaxIdleConnsPerHost: 2,
-		IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 5 * time.Second,
+		DialContext: publichttp.DialContext, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 5 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
 	}}
 	return newClient(api, client, intakeRoot, true)
@@ -227,6 +228,15 @@ func validRequest(ctx context.Context, c *Client) error {
 	return nil
 }
 
+// Preserve only the sanitized public HTTP attempt diagnosis across this boundary.
+func safeReleaseRequestError(label string, err error, ctx context.Context) error {
+	var requestFailure *publichttp.RequestError
+	if errors.As(err, &requestFailure) {
+		return fmt.Errorf("%s: %w", label, requestFailure)
+	}
+	return errors.Join(errors.New(label), ctx.Err())
+}
+
 func (c *Client) release(ctx context.Context, selector Selector) ([]byte, error) {
 	endpoint := *c.api
 	endpoint.Path = "/repos/" + selector.Owner() + "/" + selector.Repo() + "/releases/tags/" + selector.Tag()
@@ -235,7 +245,7 @@ func (c *Client) release(ctx context.Context, selector Selector) ([]byte, error)
 	defer cancel()
 	response, err := c.request(requestCtx, endpoint.String(), "application/vnd.github+json", false)
 	if err != nil {
-		return nil, errors.New("request GitHub Release")
+		return nil, safeReleaseRequestError("request GitHub Release", err, requestCtx)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || !strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
@@ -291,7 +301,7 @@ func (c *Client) request(ctx context.Context, rawURL, accept string, permitRedir
 	request.Header.Set("X-GitHub-Api-Version", APIVersion)
 	clientCopy := *c.httpClient
 	clientCopy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	response, err := clientCopy.Do(request)
+	response, err := publichttp.Do(&clientCopy, request)
 	if err != nil || !permitRedirect || response.StatusCode < http.StatusMultipleChoices || response.StatusCode > http.StatusPermanentRedirect {
 		return response, err
 	}
@@ -342,7 +352,7 @@ func (c *Client) ReadPublicReleaseFile(ctx context.Context, endpoint string, lim
 	defer cancel()
 	response, err := c.assetRequest(requestCtx, endpoint)
 	if err != nil {
-		return nil, errors.Join(errors.New("public release file request failed"), ctx.Err())
+		return nil, safeReleaseRequestError("public release file request failed", err, requestCtx)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || response.ContentLength > limit {

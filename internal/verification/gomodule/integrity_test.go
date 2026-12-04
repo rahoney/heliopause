@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -92,7 +93,7 @@ func (diagnosticReadFailure) Read([]byte) (int, error) {
 }
 
 func TestSumDBLookupFailurePreservesSafeDiagnostics(t *testing.T) {
-	for _, name := range []string{"deadline", "cancelled", "timeout", "transport", "http", "body", "invalid-record"} {
+	for _, name := range []string{"deadline", "cancelled", "timeout", "dns", "transport", "http", "body", "invalid-record"} {
 		t.Run(name, func(t *testing.T) {
 			root, artifact, _, _ := testModule(t, "package module\n")
 			v, err := NewIntegrityVerifier(root)
@@ -115,6 +116,9 @@ func TestSumDBLookupFailurePreservesSafeDiagnostics(t *testing.T) {
 				case "timeout":
 					want = "last_remote_failure=timeout"
 					return nil, diagnosticTimeout{}
+				case "dns":
+					want = "last_remote_failure=dns"
+					return nil, &net.DNSError{Err: "PRIVATE_PEER_ERROR", Name: "private.example"}
 				case "transport":
 					return nil, errors.New("PRIVATE_PEER_ERROR")
 				case "http":

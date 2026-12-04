@@ -9,6 +9,7 @@ import (
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/cli"
 	"github.com/rahoney/heliopause/internal/evidence/local"
+	"github.com/rahoney/heliopause/internal/hosttool"
 	inspectionpypi "github.com/rahoney/heliopause/internal/inspection/pypi"
 	"github.com/rahoney/heliopause/internal/promotion"
 	"github.com/rahoney/heliopause/internal/sandbox"
@@ -50,12 +51,7 @@ func (s uvProjectCLIService) ApplyUVProject(ctx context.Context, request cli.UVP
 	return outcome, nil
 }
 
-type uvProjectExecutor interface {
-	sandbox.TrustedExecutor
-	promotion.DockerRunner
-}
-
-func bindUVProjectClient(command *cobra.Command, executor uvProjectExecutor, observer sandbox.TraceObserver) (func() error, error) {
+func bindUVProjectClient(ctx context.Context, command *cobra.Command, executor *hosttool.Executor, observer sandbox.TraceObserver, supervisor *sandbox.ObserverSupervisor) (func() error, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return nil, err
@@ -67,7 +63,7 @@ func bindUVProjectClient(command *cobra.Command, executor uvProjectExecutor, obs
 		return nil, err
 	}
 	runtime := sandbox.PinnedPythonRuntime()
-	static, err := inspectionpypi.NewStaticInspector(intakeRoot, artifactpypi.WheelTarget{Python: runtime.InterpreterTag, ABI: runtime.ABITag, Platform: runtime.PlatformTag})
+	static, err := newPyPIStaticInspector(ctx, intakeRoot, artifactpypi.WheelTarget{Python: runtime.InterpreterTag, ABI: runtime.ABITag, Platform: runtime.PlatformTag}, executor, supervisor)
 	if err != nil {
 		return nil, err
 	}

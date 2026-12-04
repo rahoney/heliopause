@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rahoney/heliopause/internal/artifact/githubrelease"
+	"github.com/rahoney/heliopause/internal/artifact/publichttp"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 )
@@ -290,9 +291,9 @@ func (c *Client) download(ctx context.Context, endpoint string, limit int64) ([]
 	request.Header.Set("User-Agent", "helox/0")
 	client := *c.resolver.client
 	client.Timeout = 90 * time.Second
-	response, err := client.Do(request)
+	response, err := publichttp.Do(&client, request)
 	if err != nil {
-		return nil, errors.Join(errors.New("terraform exact download request failed"), ctx.Err())
+		return nil, errors.Join(errors.New("terraform exact download request failed"), err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || response.ContentLength > limit {

@@ -30,9 +30,7 @@ pnpm_cleanup() {
 }
 trap pnpm_cleanup EXIT
 go run ./scripts/generate-runtime-lock.go -check
-pnpm_url=$(jq -er '.pnpm_tool.archive.url' scripts/runtimes.lock.json)
-pnpm_size=$(jq -er '.pnpm_tool.archive.size' scripts/runtimes.lock.json)
-curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --max-filesize "$pnpm_size" --output "$pnpm_work/archive.tar.gz" "$pnpm_url"
+timeout --signal=TERM --kill-after=5s 120s bash scripts/ci-runtime-supply.sh pnpm "$pnpm_work/archive.tar.gz"
 go run ./scripts/update-runtime materialize-pnpm --root "$PWD" --archive "$pnpm_work/archive.tar.gz" --output "$pnpm_work/pnpm-linux-amd64" --notices-output "$pnpm_work/pnpm-NOTICE.txt"
 rm -- "$pnpm_work/archive.tar.gz"
 # The base source is attested above; never replace a pre-existing version.

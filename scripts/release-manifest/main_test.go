@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rahoney/heliopause/internal/releaseinstall"
 	"github.com/rahoney/heliopause/internal/runtimeidentity"
+	"github.com/rahoney/heliopause/internal/testutil/releasefixture"
 )
 
 func TestBuildReleaseProducesBoundManifestAndSBOM(t *testing.T) {
@@ -328,5 +330,71 @@ func TestPipxReleaseDataMustMatchOwnerAndCensusBeforeMetadataWrites(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+func TestReleaseBoundScannerBundleUsesSameManifestForVerification(t *testing.T) {
+	root := t.TempDir()
+	dist := filepath.Join(root, "dist")
+	if err := os.Mkdir(dist, 0700); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dist, "helox-linux-amd64")
+	buildNativeHeloxTest(t, binary)
+	assets := releaseAssets(t, dist, binary)
+	archive, err := releasefixture.ScannerArchive(releasefixture.ScannerWorker(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, contents := range map[string][]byte{
+		runtimeidentity.SourceScannerAssetName:  archive,
+		runtimeidentity.SourceScannerNoticeName: []byte("test notices"),
+		runtimeidentity.SourceScannerRelinkName: []byte("test relink"),
+	} {
+		file := filepath.Join(dist, name)
+		if err := os.WriteFile(file, contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+		assets = append(assets, file)
+	}
+	lock := filepath.Join(root, "runtimes.lock.json")
+	if err := os.WriteFile(lock, syntheticReleaseLock(t, assets), 0600); err != nil {
+		t.Fatal(err)
+	}
+	images := filepath.Join(dist, imageFileName)
+	if err := os.WriteFile(images, []byte("test runtime images"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	version, commit, run := "v0.1.1-rc.11", strings.Repeat("b", 40), "https://github.com/rahoney/heliopause/actions/runs/123"
+	manifestPath := filepath.Join(dist, manifestFileName)
+	if err := buildRelease(version, commit, run, lock, filepath.Join(dist, sbomFileName), images, manifestPath, assets); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeChecksums(manifestPath, filepath.Join(dist, checksumFileName), version, commit, run); err != nil {
+		t.Fatal(err)
+	}
+	manifestBody, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := releaseinstall.ParseReleaseManifest(manifestBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image, err := manifest.SourceScannerImage(archive); err != nil || !image.Valid() {
+		t.Fatal("the produced manifest did not select the measured archive", err)
+	}
+	if _, err := verifyBundle(dist, version, commit, run); err != nil {
+		t.Fatal("the signed-bundle input was not accepted by its verifier", err)
+	}
+	replacement, err := releasefixture.ScannerArchive(releasefixture.ScannerWorker(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, runtimeidentity.SourceScannerAssetName), replacement, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyBundle(dist, version, commit, run); err == nil {
+		t.Fatal("a different valid scanner passed the frozen bundle verification")
 	}
 }

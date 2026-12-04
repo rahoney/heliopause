@@ -13,6 +13,7 @@ import (
 
 	artifactnpm "github.com/rahoney/heliopause/internal/artifact/npm"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/inspection/sourcewire"
 	"github.com/rahoney/heliopause/internal/policy"
 )
 
@@ -47,45 +48,45 @@ func TestSourceContentBindsArchiveAndRequiredPlan(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		edit func(*sourceScanReport)
+		edit func(*sourcewire.Report)
 		wire func([]byte) ([]byte, error)
 		want domain.Decision
 	}{
 		{name: "clean", want: domain.DecisionAllow},
-		{name: "suspicious", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) {
-			finding := sourceScanFinding{Rule: sourceContentRule}
+		{name: "suspicious", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) {
+			finding := sourcewire.Finding{Rule: sourceContentRule}
 			finding.Bytes.End = len(script) - 2
-			report.Members[0].Findings = []sourceScanFinding{finding}
+			report.Members[0].Findings = []sourcewire.Finding{finding}
 		}},
-		{name: "parse incomplete", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) { report.Members[0].Status = sourceScanParseIncomplete }},
-		{name: "parse incomplete with verified location", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) {
-			finding := sourceScanFinding{Rule: sourceContentRule}
+		{name: "parse incomplete", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) { report.Members[0].Status = sourcewire.ParseIncomplete }},
+		{name: "parse incomplete with verified location", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) {
+			finding := sourcewire.Finding{Rule: sourceContentRule}
 			finding.Bytes.End = len(script) - 2
-			report.Members[0].Findings = []sourceScanFinding{finding}
-			report.Members[1].Status = sourceScanParseIncomplete
+			report.Members[0].Findings = []sourcewire.Finding{finding}
+			report.Members[1].Status = sourcewire.ParseIncomplete
 		}},
-		{name: "missing member", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) { report.Members = report.Members[:1] }},
-		{name: "duplicate member", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) { report.Members[1] = report.Members[0] }},
-		{name: "other run", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) { report.Run = "run_" + strings.Repeat("e", 26) }},
-		{name: "other subject", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) {
+		{name: "missing member", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) { report.Members = report.Members[:1] }},
+		{name: "duplicate member", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) { report.Members[1] = report.Members[0] }},
+		{name: "other run", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) { report.Run = "run_" + strings.Repeat("e", 26) }},
+		{name: "other subject", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) {
 			other := sourceScanMember{Subject: strings.Repeat("b", 64), Member: member, Language: "javascript"}
 			report.Members[0].Key = other.reportKey(report.Run, nodeReadDigest(t, []byte(script)))
 		}},
-		{name: "other profile", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) { report.Profile = "another-profile" }},
-		{name: "other file bytes", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) {
+		{name: "other profile", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) { report.Profile = "another-profile" }},
+		{name: "other file bytes", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) {
 			original := sourceScanMember{Subject: subject.Digest().String(), Member: member, Language: "javascript"}
 			report.Members[0].Key = original.reportKey(report.Run, nodeReadDigest(t, []byte("changed")))
 		}},
-		{name: "other member", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) {
+		{name: "other member", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) {
 			other := sourceScanMember{Subject: subject.Digest().String(), Member: "other.js", Language: "javascript"}
 			report.Members[0].Key = other.reportKey(report.Run, nodeReadDigest(t, []byte(script)))
 		}},
-		{name: "forged location", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) {
-			finding := sourceScanFinding{Rule: sourceContentRule}
+		{name: "forged location", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) {
+			finding := sourcewire.Finding{Rule: sourceContentRule}
 			finding.Bytes.End = len(script) + 1
-			report.Members[0].Findings = []sourceScanFinding{finding}
+			report.Members[0].Findings = []sourcewire.Finding{finding}
 		}},
-		{name: "null findings", want: domain.DecisionManualReview, edit: func(report *sourceScanReport) { report.Members[0].Findings = nil }},
+		{name: "null findings", want: domain.DecisionManualReview, edit: func(report *sourcewire.Report) { report.Members[0].Findings = nil }},
 		{name: "duplicate JSON field", want: domain.DecisionManualReview, wire: func(body []byte) ([]byte, error) {
 			return append([]byte(`{"schema":"wrong",`), body[1:]...), nil
 		}},
@@ -103,10 +104,10 @@ func TestSourceContentBindsArchiveAndRequiredPlan(t *testing.T) {
 					request.Members[1].Language != "typescript" || request.Members[0].Subject != subject.Digest().String() {
 					t.Fatal("scanner did not receive the profiled subject and selected bytes")
 				}
-				result := sourceScanReport{Schema: request.Schema, Profile: sourceContentProfile, Run: request.Run}
+				result := sourcewire.Report{Schema: request.Schema, Profile: sourceContentProfile, Run: request.Run}
 				for _, item := range request.Members {
-					result.Members = append(result.Members, sourceScanResult{
-						Key: item.reportKey(request.Run, nodeReadDigest(t, bodies[item.Member])), Status: sourceScanComplete, Findings: []sourceScanFinding{},
+					result.Members = append(result.Members, sourcewire.Result{
+						Key: item.reportKey(request.Run, nodeReadDigest(t, bodies[item.Member])), Status: sourcewire.Complete, Findings: []sourcewire.Finding{},
 					})
 				}
 				if tc.edit != nil {
@@ -203,8 +204,8 @@ func TestSourceContentPreservesScopeAndInputLimits(t *testing.T) {
 	}{
 		{"out of scope", "resource.c", "int fixture;", ""},
 		{"invalid source encoding", "index.js", "\xff", "S04_SOURCE_ENCODING_INCOMPLETE"},
-		{"large complete source", "index.js", strings.Repeat("x", sourceMessageLimit+1), ""},
-		{"large after JSON escaping", "index.js", strings.Repeat("\x01", sourceMessageLimit/5), ""},
+		{"large complete source", "index.js", strings.Repeat("x", sourcewire.MessageLimit+1), ""},
+		{"large after JSON escaping", "index.js", strings.Repeat("\x01", sourcewire.MessageLimit/5), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := canonicalRoot(t)
@@ -228,8 +229,8 @@ func TestSourceContentPreservesScopeAndInputLimits(t *testing.T) {
 					t.Fatal("scanner did not receive one complete unmodified member")
 				}
 				member := request.Members[0]
-				return json.Marshal(sourceScanReport{Schema: request.Schema, Profile: sourceContentProfile, Run: request.Run, Members: []sourceScanResult{{
-					Key: member.reportKey(request.Run, nodeReadDigest(t, bodies[tc.member])), Status: sourceScanComplete, Findings: []sourceScanFinding{},
+				return json.Marshal(sourcewire.Report{Schema: request.Schema, Profile: sourceContentProfile, Run: request.Run, Members: []sourcewire.Result{{
+					Key: member.reportKey(request.Run, nodeReadDigest(t, bodies[tc.member])), Status: sourcewire.Complete, Findings: []sourcewire.Finding{},
 				}}})
 			}, subject.Digest())
 			if err != nil {
@@ -260,7 +261,7 @@ func readSourceFixture(input io.Reader) (sourceScanRequest, map[string][]byte, e
 		if size == 0 {
 			return false, nil
 		}
-		if size > sourceMessageLimit {
+		if size > sourcewire.MessageLimit {
 			return false, errors.New("invalid metadata frame length")
 		}
 		raw := make([]byte, int(size))

@@ -1,11 +1,8 @@
 package npm
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,15 +12,15 @@ import (
 
 	artifactnpm "github.com/rahoney/heliopause/internal/artifact/npm"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/inspection/sourcewire"
 )
 
 const (
-	sourceContentSchema  = "helox.source-scan/v3"
+	sourceContentSchema  = sourcewire.Schema
 	sourceContentProfile = "npm-source-rules-v1/ast-grep-0.51.3/ts-grammar-1"
 	sourceContentRule    = "JS_DECODE_TO_EVALUATION"
 	sourceContentFinding = "S04_NPM_SUSPICIOUS_SOURCE"
-	sourceMessageLimit   = 1 << 20
-	sourceFindingLimit   = 32
+	sourceFindingLimit   = sourcewire.FindingLimit
 )
 
 // SourceContentScan is the protected scanner transport. A successful return
@@ -65,37 +62,6 @@ type sourceScanRequest struct {
 	Schema  string             `json:"schema"`
 	Run     string             `json:"run"`
 	Members []sourceScanMember `json:"-"`
-}
-
-type sourceScanFinding struct {
-	Rule  string `json:"rule"`
-	Bytes struct {
-		Start int `json:"start"`
-		End   int `json:"end"`
-	} `json:"bytes"`
-}
-
-type sourceScanStatus uint8
-
-const (
-	sourceScanComplete sourceScanStatus = iota
-	sourceScanParseIncomplete
-	sourceScanParserUnavailable
-	sourceScanUnsupportedLanguage
-	sourceScanOutputIncomplete
-)
-
-type sourceScanResult struct {
-	Key      string              `json:"key"`
-	Status   sourceScanStatus    `json:"status"`
-	Findings []sourceScanFinding `json:"findings"`
-}
-
-type sourceScanReport struct {
-	Schema  string             `json:"schema"`
-	Profile string             `json:"profile"`
-	Run     string             `json:"run"`
-	Members []sourceScanResult `json:"members"`
 }
 
 func sourceMemberLanguage(member string) string {
@@ -177,7 +143,7 @@ var errSourceEncoding = errors.New("npm source member is not UTF-8")
 // The trusted worker can consume individually verified members while the
 // archive is read. Only a successful whole-archive read emits the end record.
 func (i *Inspector) writeSourceInput(ctx context.Context, w io.Writer, inventory artifactnpm.ArchiveInventory, expected map[string]artifactnpm.ArchiveEntry, request *sourceScanRequest) error {
-	if err := writeSourceFrame(w, request); err != nil {
+	if err := sourcewire.WriteFrame(w, request); err != nil {
 		return err
 	}
 	capture := &archiveCapture{selected: make(map[string]archiveSelection, len(expected))}
@@ -193,7 +159,7 @@ func (i *Inspector) writeSourceInput(ctx context.Context, w io.Writer, inventory
 			return errSourceEncoding
 		}
 		member := sourceScanMember{Subject: subject.Digest().String(), Member: entry.Path, Language: sourceMemberLanguage(entry.Path), Size: len(body)}
-		if err := writeSourceFrame(w, member); err != nil {
+		if err := sourcewire.WriteFrame(w, member); err != nil {
 			return err
 		}
 		if _, err := w.Write(body); err != nil {
@@ -224,46 +190,18 @@ func (i *Inspector) writeSourceInput(ctx context.Context, w io.Writer, inventory
 	return err
 }
 
-func writeSourceFrame(w io.Writer, value any) error {
-	body, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	if len(body) == 0 || len(body) > sourceMessageLimit {
-		return errors.New("source scanner metadata frame exceeds its bound")
-	}
-	var size [4]byte
-	binary.BigEndian.PutUint32(size[:], uint32(len(body)))
-	if _, err := w.Write(size[:]); err != nil {
-		return err
-	}
-	_, err = w.Write(body)
-	return err
-}
-
 func (m sourceScanMember) runeBoundary(offset int) bool {
 	return offset == m.Size || len(m.continuation) == 0 || m.continuation[offset/8]&(1<<(offset%8)) == 0
 }
 
-// A fixed-size key binds the exact archive and member without repeating a
-// potentially long path in the report. None of the fields can contain NUL.
 func (m sourceScanMember) reportKey(run string, digest domain.ContentDigest) string {
-	hash := sha256.New()
-	_, _ = fmt.Fprint(hash, "helox.source-member/v3\x00", run, "\x00", m.Subject, "\x00", m.Member, "\x00", m.Language, "\x00", digest.String())
-	return fmt.Sprintf("%x", hash.Sum(nil))
+	return sourcewire.MemberKey(run, m.Subject, m.Member, m.Language, digest.String())
 }
 
 func verifySourceScanReport(body []byte, expected sourceScanRequest, expectedEntries map[string]artifactnpm.ArchiveEntry) (int, string, string) {
 	const invalid = "S04_SOURCE_REPORT_INVALID"
-	var report sourceScanReport
-	if len(body) == 0 || len(body) > sourceMessageLimit || !utf8.Valid(body) || json.Unmarshal(body, &report) != nil ||
-		report.Schema != sourceContentSchema || report.Profile != sourceContentProfile || report.Run != expected.Run ||
-		len(report.Members) != len(expected.Members) {
-		return 0, "", invalid
-	}
-	// Compact, ordered JSON has no raw member paths. Unknown, duplicate and
-	// differently cased fields cannot survive the exact encoding check.
-	if canonical, err := json.Marshal(report); err != nil || !bytes.Equal(body, canonical) {
+	report, err := sourcewire.DecodeReport(body, sourceContentProfile, expected.Run, len(expected.Members))
+	if err != nil {
 		return 0, "", invalid
 	}
 	count, first, limitation := 0, "", ""
@@ -275,20 +213,20 @@ func verifySourceScanReport(body []byte, expected sourceScanRequest, expectedEnt
 		}
 		rowLimitation := ""
 		switch row.Status {
-		case sourceScanComplete:
-		case sourceScanParseIncomplete, sourceScanParserUnavailable, sourceScanUnsupportedLanguage:
+		case sourcewire.Complete:
+		case sourcewire.ParseIncomplete, sourcewire.ParserUnavailable, sourcewire.UnsupportedLanguage:
 			if len(row.Findings) != 0 {
 				return 0, "", invalid
 			}
 			switch row.Status {
-			case sourceScanParseIncomplete:
+			case sourcewire.ParseIncomplete:
 				rowLimitation = "S04_SOURCE_PARSE_INCOMPLETE"
-			case sourceScanParserUnavailable:
+			case sourcewire.ParserUnavailable:
 				rowLimitation = "S04_SOURCE_PARSER_UNAVAILABLE"
-			case sourceScanUnsupportedLanguage:
+			case sourcewire.UnsupportedLanguage:
 				rowLimitation = "S04_SOURCE_LANGUAGE_UNAVAILABLE"
 			}
-		case sourceScanOutputIncomplete:
+		case sourcewire.OutputIncomplete:
 			if len(row.Findings) != sourceFindingLimit {
 				return 0, "", invalid
 			}
