@@ -17,6 +17,7 @@ const NPM_PROFILE: &str = env!(
 );
 const PYTHON_PROFILE: &str = "python-source-rules-v1/ast-grep-0.51.3/python-grammar-1";
 const GO_PROFILE: &str = "go-source-rules-v1/ast-grep-0.51.3/go-grammar-0.25.0";
+const RUST_PROFILE: &str = "rust-source-rules-v1/ast-grep-0.51.3/rust-grammar-0.24.2";
 const MAX_MESSAGE_BYTES: usize = 1 << 20;
 const MAX_SOURCE_BYTES: usize = 200 << 20;
 const MAX_FILE_BYTES: usize = 20 << 20;
@@ -28,6 +29,9 @@ const PYTHON_RULE_ID: &str = "PYTHON_DECODE_TO_EVALUATION";
 const PYTHON_PATTERN: &str = "eval(base64.b64decode($INPUT))";
 const GO_RULE_ID: &str = "GO_ENV_TO_SHELL_COMMAND";
 const GO_PATTERN: &str = r#"exec.Command("sh", "-c", os.Getenv($KEY))"#;
+const RUST_RULE_ID: &str = "RUST_ENV_TO_SHELL_COMMAND";
+const RUST_PATTERN: &str =
+    r#"std::process::Command::new("sh").arg("-c").arg(std::env::var($KEY).unwrap())"#;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +115,7 @@ fn language_for_tag(tag: &str) -> Option<SupportLang> {
         "tsx" => Some(SupportLang::Tsx),
         "python" => Some(SupportLang::Python),
         "go" => Some(SupportLang::Go),
+        "rust" => Some(SupportLang::Rust),
         _ => None,
     }
 }
@@ -133,7 +138,7 @@ fn analyze(
     }
     let text = match std::str::from_utf8(body) {
         Ok(text) => text,
-        Err(_) if language == Some(SupportLang::Go) => {
+        Err(_) if matches!(language, Some(SupportLang::Go | SupportLang::Rust)) => {
             row.status = Status::EncodingIncomplete as u8;
             return Ok(row);
         }
@@ -212,6 +217,7 @@ fn rules(profile: &str) -> Result<Vec<Rule>, Box<dyn Error>> {
     let definitions: &[_] = match profile {
         PYTHON_PROFILE => &[(SupportLang::Python, PYTHON_RULE_ID, PYTHON_PATTERN)],
         GO_PROFILE => &[(SupportLang::Go, GO_RULE_ID, GO_PATTERN)],
+        RUST_PROFILE => &[(SupportLang::Rust, RUST_RULE_ID, RUST_PATTERN)],
         NPM_PROFILE => &[
             (SupportLang::JavaScript, RULE_ID, PATTERN),
             (SupportLang::TypeScript, RULE_ID, PATTERN),
@@ -272,6 +278,7 @@ fn scan_stream(mut input: impl Read) -> Result<Vec<u8>, Box<dyn Error>> {
         let member_profile = match language {
             Some(SupportLang::Python) => PYTHON_PROFILE,
             Some(SupportLang::Go) => GO_PROFILE,
+            Some(SupportLang::Rust) => RUST_PROFILE,
             _ => NPM_PROFILE,
         };
         // The caller independently checks the profile against its verified
@@ -461,6 +468,8 @@ mod tests {
             ("python", "typescript"),
             ("go", "javascript"),
             ("python", "go"),
+            ("rust", "go"),
+            ("javascript", "rust"),
             ("python", "unknown"),
         ] {
             let mut mixed = batch(first, "");
@@ -535,6 +544,61 @@ mod tests {
                 let finding = &row.findings[0];
                 assert_eq!(finding.rule, GO_RULE_ID);
                 assert_eq!(&body[finding.bytes.clone()], matched);
+            }
+        }
+    }
+
+    #[test]
+    fn rust_report_distinguishes_shell_arguments_and_incomplete_source() {
+        let run = "run_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let subject = "b".repeat(64);
+        let matched = br#"std::process::Command::new("sh").arg("-c").arg(std::env::var("FIXTURE").unwrap())"#;
+        let samples: &[(&str, &[u8], Status, bool)] = &[
+            (
+                "build.rs",
+                "// éclair\nfn main() { std::process::Command::new(\"sh\").arg(\"-c\").arg(std::env::var(\"FIXTURE\").unwrap()); }".as_bytes(),
+                Status::Complete,
+                true,
+            ),
+            (
+                "src/argument.rs",
+                br#"fn main() { std::process::Command::new("worker").arg("--value").arg(std::env::var("FIXTURE").unwrap()); }"#,
+                Status::Complete,
+                false,
+            ),
+            (
+                "src/literal.rs",
+                br#"fn main() { std::process::Command::new("sh").arg("-c").arg("fixed"); }"#,
+                Status::Complete,
+                false,
+            ),
+            ("src/broken.rs", b"fn main( {", Status::ParseIncomplete, false),
+            ("src/encoding.rs", b"// \xff", Status::EncodingIncomplete, false),
+        ];
+        let mut input = Vec::new();
+        write_frame(&mut input, serde_json::json!({"schema": SCHEMA, "run": run}));
+        for &(member, body, _, _) in samples {
+            write_frame(
+                &mut input,
+                serde_json::json!({
+                    "member": member, "subject": subject, "language": "rust", "size": body.len(),
+                }),
+            );
+            input.extend_from_slice(body);
+        }
+        input.extend_from_slice(&[0; 4]);
+        let report: TestReport = serde_json::from_slice(&scan_stream(&input[..]).unwrap()).unwrap();
+        assert_eq!(report.profile, "rust-source-rules-v1/ast-grep-0.51.3/rust-grammar-0.24.2");
+        assert_eq!(report.members.len(), samples.len());
+        for (&(member, body, status, want_match), row) in samples.iter().zip(&report.members) {
+            let digest = format!("{:x}", Sha256::digest(body));
+            let binding = ["helox.source-member/v3", run, &subject, member, "rust", &digest];
+            assert_eq!(row.key, format!("{:x}", Sha256::digest(binding.join("\0"))));
+            assert_eq!(row.status, status as u8, "{member}");
+            assert_eq!(row.findings.len(), usize::from(want_match), "{member}");
+            if want_match {
+                assert_eq!(row.findings[0].rule, "RUST_ENV_TO_SHELL_COMMAND");
+                assert_eq!(&body[row.findings[0].bytes.clone()], matched);
             }
         }
     }
