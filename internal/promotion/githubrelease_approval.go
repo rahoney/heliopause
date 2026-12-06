@@ -10,6 +10,7 @@ import (
 
 	artifactgithub "github.com/rahoney/heliopause/internal/artifact/githubrelease"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/inspection/content"
 )
 
 const githubOwnershipMarker = ".heliopause-github.json"
@@ -160,6 +161,9 @@ func (p *GitHubReleasePromotion) verifyApproval(ctx context.Context, d githubAss
 		if checks[c.ID] || c.Status != domain.ExecutionCompleted || c.Capability != domain.CapabilitySupported {
 			return errors.New("GitHub old checks are duplicated or incomplete")
 		}
+		if (c.ID == content.ReleaseELFCoverage || c.ID == content.ReleaseELFSignals) && (c.Kind != domain.CheckInspection || c.Required != (c.ID == content.ReleaseELFCoverage)) {
+			return errors.New("GitHub approval ELF check differs from its declaration")
+		}
 		checks[c.ID] = true
 		required[c.ID] = c.Required
 	}
@@ -191,6 +195,14 @@ func (p *GitHubReleasePromotion) verifyApproval(ctx context.Context, d githubAss
 		}
 	}
 	kind := proof["github-release-static-result"].Kind()
+	if d.EntryPolicyVersion >= 3 {
+		if !required[content.ReleaseELFCoverage] || !checks[content.ReleaseELFSignals] {
+			return errors.New("GitHub approval omits required ELF inventory coverage")
+		}
+		if err := content.ValidateReleaseELFApproval(proof[content.ReleaseELFCoverage+"-result"], proof[content.ReleaseELFSignals+"-result"], kind == "github-release-elf-static"); err != nil {
+			return err
+		}
+	}
 	switch kind {
 	case "github-release-elf-static":
 		if d.Mode != 0o500 || !required["github-release-elf-dynamic"] || proof["github-release-elf-dynamic-result"].CheckID().String() != "github-release-elf-dynamic" {

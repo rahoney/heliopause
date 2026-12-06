@@ -93,7 +93,7 @@ func TestValidateReleaseWorkflowRejectsSecurityRegressions(t *testing.T) {
 		"commented pnpm materialization": strings.Replace(string(contents), "          go run ./scripts/update-runtime materialize-pnpm", "          # go run ./scripts/update-runtime materialize-pnpm", 1),
 		"missing pnpm native binding":    strings.Replace(string(contents), `--asset "$dist/pnpm-linux-amd64"`, `--asset "$dist/foreign-pnpm"`, 1),
 		"missing passive notices":        strings.Replace(string(contents), `--asset "$dist/pnpm-NOTICE.txt"`, `--asset "$dist/foreign-notices"`, 1),
-		"unbounded pnpm acquisition":     strings.Replace(string(contents), `--max-filesize "$pnpm_size"`, ``, 1),
+		"unbounded pnpm acquisition":     strings.Replace(string(contents), `120s bash scripts/ci-runtime-supply.sh pnpm`, `121s bash scripts/ci-runtime-supply.sh pnpm`, 1),
 		"wrong pnpm production owner":    strings.Replace(string(contents), `--root "$GITHUB_WORKSPACE"`, `--root "$RUNNER_TEMP"`, 1),
 		"missing release gate":           strings.Replace(string(contents), "go run ./scripts/check release-gate", "echo skipped", 1),
 		"missing uv image inspection":    strings.Replace(string(contents), `          docker buildx imagetools inspect "$uv_image" >/dev/null`, "", 1),

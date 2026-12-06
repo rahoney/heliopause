@@ -140,7 +140,7 @@ func TestCUDAOnlyQualificationPreservesOrdinaryAndCommonScopes(t *testing.T) {
 		"wrong-profile-consumer":  strings.Replace(original, `if [ "$HELOX_CI_CU126" = true ]; then`, `if [ "$HELOX_CI_CU130" = true ]; then`, 1),
 		"missing-ordinary-scope":  strings.Replace(original, ordinaryCILifecycleGuard, "if false; then", 1),
 		"reversed-ordinary-scope": strings.Replace(original, ordinaryCILifecycleGuard, `if [ "$HELOX_CI_CUDA_ONLY" = true ]; then`, 1),
-		"missing-execution-scope": strings.Replace(original, `if [ "$HELOX_CI_CUDA_ONLY" = true ]; then`, "if false; then", 1),
+		"missing-execution-scope": strings.Replace(original, "          if [ \"$HELOX_CI_CUDA_ONLY\" = true ]; then\n", "          if false; then\n", 1),
 		"missing-full-client":     strings.Replace(original, `go test -c -o "$RUNNER_TEMP/helox-bootstrap-test" ./internal/bootstrap`, "echo omitted", 1),
 	} {
 		t.Run(name, func(t *testing.T) {

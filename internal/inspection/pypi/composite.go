@@ -58,7 +58,7 @@ func (i *CompositeInspector) Inspect(ctx context.Context, artifact domain.Acquir
 	if err != nil {
 		return domain.InspectionReport{}, err
 	}
-	if hasBlockingFinding(static) {
+	if !staticReadyForExecution(static) {
 		skipped, err := skippedDynamicReport(ctx)
 		if err != nil {
 			return domain.InspectionReport{}, err
@@ -106,7 +106,7 @@ func (i *CompositeInspector) inspectDependencySet(ctx context.Context, nodes []d
 		}
 		states[dependency.Node()] = state
 		reports[dependency.Node()] = report
-		if !state.dynamic || report.Execution().Status() != domain.ExecutionCompleted || len(report.Findings()) != 0 {
+		if !state.dynamic || !staticReadyForExecution(report) {
 			staticReady = false
 		}
 	}
@@ -196,14 +196,7 @@ func (i *CompositeInspector) inspectDependencySet(ctx context.Context, nodes []d
 
 func (i *CompositeInspector) inspectGraphStatic(ctx context.Context, artifact domain.AcquiredArtifact) (graphStaticState, domain.InspectionReport, error) {
 	if artifact.Identity().Variant() == "sdist" {
-		report, err := i.static.Inspect(ctx, artifact)
-		if err == nil && len(report.Diagnostics()) == 0 && len(report.Findings()) == 0 {
-			diagnostic, diagnosticErr := domain.NewInspectionDiagnostic(domain.InspectionDiagnosticSdistDynamicUnavailable, "")
-			if diagnosticErr != nil {
-				return graphStaticState{}, domain.InspectionReport{}, diagnosticErr
-			}
-			report, err = domain.NewInspectionReportWithDiagnostic(report.Execution(), report.Findings(), report.Evidence(), diagnostic)
-		}
+		_, report, err := i.static.inspect(ctx, artifact, true)
 		return graphStaticState{}, report, err
 	}
 	wheel, report, err := i.static.InspectWheel(ctx, artifact)
@@ -292,7 +285,18 @@ func validateRuntimeClosureNodes(ctx context.Context, closure []domain.AcquiredA
 	return nil
 }
 
-func hasBlockingFinding(report domain.InspectionReport) bool { return len(report.Findings()) != 0 }
+func staticReadyForExecution(report domain.InspectionReport) bool {
+	if len(report.Findings()) != 0 {
+		return false
+	}
+	checks := report.Executions()
+	for _, check := range checks {
+		if check.Required() && (check.Capability() != domain.CapabilitySupported || check.Status() != domain.ExecutionCompleted) {
+			return false
+		}
+	}
+	return len(checks) != 0
+}
 
 func (i *CompositeInspector) ExpectedChecks(ctx context.Context, artifact domain.AcquiredArtifact, kind domain.CheckKind) ([]domain.CheckRequirement, error) {
 	if i == nil || i.static == nil || i.dynamic == nil {

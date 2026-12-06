@@ -62,18 +62,23 @@ for component in rustc cargo rust-std; do
     sh "$unpacked/install.sh" --prefix="$work/sdk" --disable-ldconfig >/dev/null
 done
 
-read -r grammar_version grammar_hash < <(python3 -I -B - "$source_dir/Cargo.lock" <<'PY'
+read -r ts_version ts_hash python_version python_hash < <(python3 -I -B - "$source_dir/Cargo.lock" <<'PY'
 import sys
 import tomllib
 
 with open(sys.argv[1], "rb") as source:
-    [grammar] = [entry for entry in tomllib.load(source)["package"]
-                 if entry["name"] == "tree-sitter-typescript"]
-print(grammar["version"], grammar["checksum"])
+    packages = tomllib.load(source)["package"]
+pins = []
+for name in ("tree-sitter-typescript", "tree-sitter-python"):
+    [grammar] = [entry for entry in packages if entry["name"] == name]
+    pins.extend((grammar["version"], grammar["checksum"]))
+print(*pins)
 PY
 )
-crate="tree-sitter-typescript-$grammar_version.crate"
-fetch "$crate" "https://static.crates.io/crates/tree-sitter-typescript/$crate" 8388608 "$grammar_hash"
+ts_crate="tree-sitter-typescript-$ts_version.crate"
+python_crate="tree-sitter-python-$python_version.crate"
+fetch "$ts_crate" "https://static.crates.io/crates/tree-sitter-typescript/$ts_crate" 8388608 "$ts_hash"
+fetch "$python_crate" "https://static.crates.io/crates/tree-sitter-python/$python_crate" 8388608 "$python_hash"
 generator=$(jq -er '.typescript_generator.release' "$inputs")
 generator_hash=$(jq -er '.typescript_generator.sha256' "$inputs")
 fetch tree-sitter-linux-x64.gz "https://github.com/tree-sitter/tree-sitter/releases/download/v$generator/tree-sitter-linux-x64.gz" \
@@ -91,7 +96,8 @@ while IFS=$'\t' read -r leaf expected; do
 done < <(jq -er '.glibc_source.files | to_entries[] | [.key, .value] | @tsv' "$inputs")
 
 build="$work/scanner"
-python3 -I -B "$source_dir/prepare-build.py" --crate "$work/download/$crate" \
+python3 -I -B "$source_dir/prepare-build.py" --crate "$work/download/$ts_crate" \
+    --python-crate "$work/download/$python_crate" \
     --generator "$work/download/tree-sitter-linux-x64.gz" --output "$build"
 
 # Fetch the registry inputs from the original lock before applying its local grammar patch.

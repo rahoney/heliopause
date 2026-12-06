@@ -130,7 +130,10 @@ func (i *CompositeInspector) Inspect(ctx context.Context, artifact domain.Acquir
 	if err != nil {
 		return static, err
 	}
-	if len(static.Findings()) != 0 {
+	for _, finding := range static.Findings() {
+		if finding.Code() == "M13_BINARY_REVIEW" {
+			continue
+		}
 		if !githubReleaseRequiresELFProbe(artifact) {
 			return static, nil
 		}

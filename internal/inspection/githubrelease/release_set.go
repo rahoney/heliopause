@@ -60,7 +60,7 @@ func (i *ReleaseSetInspector) inspectMetadata(ctx context.Context, artifact doma
 		limit = 8 << 20
 	}
 	if artifact.Identity().Variant() == runtimeidentity.SourceScannerAssetName {
-		limit = runtimeidentity.SourceScannerArchiveSize
+		limit = runtimeidentity.SourceScannerArchiveMaxSize
 	}
 	if artifact.Identity().Variant() == "pnpm-NOTICE.txt" || artifact.Identity().Variant() == "bun-NOTICE.txt" || artifact.Identity().Variant() == "pipx-NOTICE.txt" {
 		limit = 64 << 10
@@ -89,16 +89,16 @@ func (i *ReleaseSetInspector) inspectMetadata(ctx context.Context, artifact doma
 		return i.invalidMetadata(artifact)
 	}
 	if artifact.Identity().Variant() == runtimeidentity.SourceScannerAssetName {
-		if !manifest.HasSourceScanner() || !runtimeidentity.MatchesSourceScannerArchive(hex.EncodeToString(sum[:]), int64(len(body))) {
+		if _, err := manifest.SourceScannerImage(body); err != nil {
 			return i.invalidMetadata(artifact)
 		}
-		return i.metadata.static.report(artifact, "release-metadata-schema", "The source scanner image archive matches the fixed release supply.", "")
+		return i.metadata.static.report(artifact, "release-metadata-schema", "The source scanner image archive and image identity match the selected release.", "")
 	}
 	if artifact.Identity().Variant() == runtimeidentity.SourceScannerNoticeName {
-		if !manifest.HasSourceScanner() || !runtimeidentity.MatchesSourceScannerNotice(hex.EncodeToString(sum[:]), int64(len(body))) {
+		if !manifest.HasSourceScanner() {
 			return i.invalidMetadata(artifact)
 		}
-		return i.metadata.static.report(artifact, "release-metadata-schema", "The source scanner notice matches the fixed release supply.", "")
+		return i.metadata.static.report(artifact, "release-metadata-schema", "The source scanner notice matches the selected release.", "")
 	}
 	if artifact.Identity().Variant() == "helox-release-sbom.cdx.json" {
 		err = releaseinstall.ValidateReleaseSBOM(body, manifest)

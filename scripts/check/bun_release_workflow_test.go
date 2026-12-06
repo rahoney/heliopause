@@ -20,8 +20,12 @@ func TestBunReleaseSupplyRequiresOrderedVerifiedProducer(t *testing.T) {
 	for name, change := range map[string]func(string) string{
 		"missing-verification":   func(s string) string { return strings.Replace(s, command, "true", 1) },
 		"commented-verification": func(s string) string { return strings.Replace(s, command, "# "+command, 1) },
-		"wrong-owner":            func(s string) string { return strings.Replace(s, ".bun_tool.archive.url", ".pnpm_tool.archive.url", 1) },
-		"missing-bound":          func(s string) string { return strings.Replace(s, `--max-filesize "$bun_size" `, "", 1) },
+		"wrong-owner": func(s string) string {
+			return strings.Replace(s, `ci-runtime-supply.sh bun "$bun_archive"`, `ci-runtime-supply.sh pnpm "$bun_archive"`, 1)
+		},
+		"missing-bound": func(s string) string {
+			return strings.Replace(s, `120s bash scripts/ci-runtime-supply.sh bun`, `121s bash scripts/ci-runtime-supply.sh bun`, 1)
+		},
 		"duplicate-verification": func(s string) string { return strings.Replace(s, command, command+"\n          "+command, 1) },
 		"missing-notices-binding": func(s string) string {
 			return strings.Replace(s, `--asset "$dist/bun-NOTICE.txt"`, "# omitted Bun notice", 1)

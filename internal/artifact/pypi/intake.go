@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rahoney/heliopause/internal/artifact/publichttp"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 )
@@ -41,7 +42,7 @@ func NewPublicIntake(intakeRoot string) (*Intake, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("PyPI distribution redirects are not permitted")
 		},
-		Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, MaxIdleConns: 4, MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second},
+		Transport: &http.Transport{Proxy: nil, DialContext: publichttp.DialContext, ForceAttemptHTTP2: true, MaxIdleConns: 4, MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second},
 	}}, nil
 }
 
@@ -178,9 +179,9 @@ func (i *Intake) download(ctx context.Context, rawURL string, directory *os.Root
 	if err != nil {
 		return "", "", 0, err
 	}
-	response, err := i.client.Do(request)
+	response, err := publichttp.Do(i.client, request)
 	if err != nil {
-		return "", "", 0, errors.New("request PyPI distribution")
+		return "", "", 0, fmt.Errorf("request PyPI distribution: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {

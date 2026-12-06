@@ -1,0 +1,93 @@
+# CI #502 Bun 원본 로그 발췌
+
+## 143296462018, attempt 1
+
+3271 2026-12-02T07:47:38.6040021Z Building network-policy helper for gVisor integration
+3272 2026-12-02T07:47:41.6441738Z Installing network-policy helper and preparing its identity contract
+3273 2026-12-02T07:48:05.5116349Z helper launch: bash=/bin/bash version=5.2.21(1)-release owner=2328
+3274 2026-12-02T07:48:11.2837852Z helper ready: pid=158728 attempt=56
+3275 2026-12-02T07:48:11.2878529Z runsc version 7c6199801fd2-dirty
+3276 2026-12-02T07:48:11.2878839Z spec: 1.2.1
+3277 2026-12-02T07:48:11.3043354Z 29.9.2
+3279 2026-12-02T07:48:16.7563555Z helper reaped: pid=158728 wait=0
+3280 2026-12-02T07:48:16.7735662Z helper launch: bash=/bin/bash version=5.2.21(1)-release owner=2328
+3281 2026-12-02T07:48:18.2151600Z helper ready: pid=159138 attempt=14
+3282 2026-12-02T07:48:18.3277996Z helper reaped: pid=159138 wait=0
+3283 2026-12-02T07:48:18.3542522Z helper launch: bash=/bin/bash version=5.2.21(1)-release owner=2328
+3284 2026-12-02T07:48:19.7960467Z helper ready: pid=159276 attempt=14
+3285 2026-12-02T07:48:19.9086626Z helper reaped: pid=159276 wait=0
+3286 2026-12-02T07:48:19.9288994Z helper launch: bash=/bin/bash version=5.2.21(1)-release owner=2328
+3287 2026-12-02T07:48:21.3706582Z helper ready: pid=159412 attempt=14
+3288 2026-12-02T07:48:40.8569049Z helper reaped: pid=159412 wait=0
+3289 2026-12-02T07:48:40.8880055Z helper launch: bash=/bin/bash version=5.2.21(1)-release owner=2328
+3290 2026-12-02T07:48:42.3300856Z helper ready: pid=163328 attempt=14
+3291 2026-12-02T07:48:42.4426951Z helper reaped: pid=163328 wait=0
+3292 2026-12-02T07:48:42.4626107Z helper launch: bash=/bin/bash version=5.2.21(1)-release owner=2328
+3293 2026-12-02T07:48:43.9096090Z helper ready: pid=163464 attempt=14
+3294 2026-12-02T07:48:59.4427360Z curl: (28) Failed to connect to github.com port 443 after 15003 ms: Timeout was reached
+3295 2026-12-02T07:48:59.5582419Z helper reaped: pid=163464 wait=0
+3296 2026-12-02T07:48:59.5870245Z cleanup: original=28 helper_state=CONFIRMED_STOPPED helper_stop=0 client_error=0 client_restore=0 restore_result=RESTORED pid=163464
+3297 2026-12-02T07:48:59.5884222Z ##[error]Process completed with exit code 28.
+
+## 직전 main 142628071463, attempt 1
+
+3300 2026-12-01T12:28:05.9907607Z --- PASS: TestBunPublicNativeResolverIntegration (35.51s)
+3301 2026-12-01T12:28:05.9908139Z     --- PASS: TestBunPublicNativeResolverIntegration/empty (3.99s)
+3302 2026-12-01T12:28:05.9908611Z     --- PASS: TestBunPublicNativeResolverIntegration/single (3.86s)
+3303 2026-12-01T12:28:05.9909014Z     --- PASS: TestBunPublicNativeResolverIntegration/transitive (3.79s)
+3304 2026-12-01T12:28:05.9909525Z     --- PASS: TestBunPublicNativeResolverIntegration/peer (3.88s)
+3305 2026-12-01T12:28:05.9909953Z     --- PASS: TestBunPublicNativeResolverIntegration/frozen-install (3.66s)
+3306 2026-12-01T12:28:05.9910416Z     --- PASS: TestBunPublicNativeResolverIntegration/add (3.67s)
+3307 2026-12-01T12:28:05.9910827Z     --- PASS: TestBunPublicNativeResolverIntegration/synthetic-old-frozen (3.72s)
+3308 2026-12-01T12:28:05.9911309Z     --- PASS: TestBunPublicNativeResolverIntegration/selected-update (3.74s)
+3309 2026-12-01T12:28:05.9911783Z     --- PASS: TestBunPublicNativeResolverIntegration/full-update (3.73s)
+3321 2026-12-01T12:28:25.0270474Z --- PASS: TestBunActualNativeProjectSelectionBoundary (19.04s)
+3322 2026-12-01T12:28:25.0271051Z     --- PASS: TestBunActualNativeProjectSelectionBoundary/complete (3.58s)
+3323 2026-12-01T12:28:25.0271760Z     --- PASS: TestBunActualNativeProjectSelectionBoundary/command_and_cleanup (3.42s)
+3324 2026-12-01T12:28:25.0272430Z     --- PASS: TestBunActualNativeProjectSelectionBoundary/cleanup_acknowledgement (3.51s)
+3325 2026-12-01T12:28:25.0273082Z     --- PASS: TestBunActualNativeProjectSelectionBoundary/incomplete_observation (3.56s)
+3326 2026-12-01T12:28:25.0273927Z     --- PASS: TestBunActualNativeProjectSelectionBoundary/forbidden_observation (3.50s)
+3333 2026-12-01T12:29:23.4802080Z --- PASS: TestBunPublicProjectQuarantineIntegration (58.43s)
+3334 2026-12-01T12:29:23.4802648Z     --- PASS: TestBunPublicProjectQuarantineIntegration/transitive (20.17s)
+3335 2026-12-01T12:29:23.4803123Z     --- PASS: TestBunPublicProjectQuarantineIntegration/peer (36.77s)
+3360 2026-12-01T12:29:38.9950755Z --- PASS: TestBunActualArtifactExecutionBoundary (15.48s)
+3361 2026-12-01T12:29:38.9951312Z     --- PASS: TestBunActualArtifactExecutionBoundary/normal (8.51s)
+3362 2026-12-01T12:29:38.9951948Z     --- PASS: TestBunActualArtifactExecutionBoundary/script-failure (5.48s)
+3367 2026-12-01T12:29:44.7369140Z --- PASS: TestBunPublicColdToolRunSelectionIntegration (5.70s)
+3379 2026-12-01T12:30:34.0462744Z --- PASS: TestBunPublicApprovedCacheIntegration (45.96s)
+3380 2026-12-01T12:30:34.0463510Z     --- PASS: TestBunPublicApprovedCacheIntegration/peer (40.89s)
+3381 2026-12-01T12:30:34.0463978Z     --- PASS: TestBunPublicApprovedCacheIntegration/empty (3.58s)
+3394 2026-12-01T12:31:37.9896531Z --- PASS: TestBunPublicProjectTransactionIntegration (63.91s)
+3395 2026-12-01T12:31:37.9897145Z     --- PASS: TestBunPublicProjectTransactionIntegration/single (62.43s)
+3403 2026-12-01T12:33:00.9275152Z --- PASS: TestBunPublicProjectTransactionIntegration (82.90s)
+3404 2026-12-01T12:33:00.9275749Z     --- PASS: TestBunPublicProjectTransactionIntegration/peer (81.42s)
+3411 2026-12-01T12:33:10.0080865Z --- PASS: TestBunPublicProjectTransactionIntegration (9.04s)
+3412 2026-12-01T12:33:10.0081392Z     --- PASS: TestBunPublicProjectTransactionIntegration/empty (7.56s)
+3425 2026-12-01T12:36:13.0877888Z --- PASS: TestBunProjectCLIIntegration (183.05s)
+3426 2026-12-01T12:36:13.0878369Z     --- PASS: TestBunProjectCLIIntegration/single (88.06s)
+3427 2026-12-01T12:36:13.0878816Z     --- PASS: TestBunProjectCLIIntegration/peer (83.15s)
+3428 2026-12-01T12:36:13.0879155Z     --- PASS: TestBunProjectCLIIntegration/empty (10.38s)
+3440 2026-12-01T12:38:05.2600330Z --- PASS: TestBunNativeOriginalIntegration (112.14s)
+3441 2026-12-01T12:38:05.2600904Z     --- PASS: TestBunNativeOriginalIntegration/single (32.27s)
+3442 2026-12-01T12:38:05.2601375Z     --- PASS: TestBunNativeOriginalIntegration/native-update (27.59s)
+3443 2026-12-01T12:38:05.2601741Z     --- PASS: TestBunNativeOriginalIntegration/peer (52.28s)
+3449 2026-12-01T12:43:51.5858489Z --- PASS: TestLinuxBunDeclaredEntryCLIIntegration (64.36s)
+3455 2026-12-01T12:43:51.5862878Z --- PASS: TestLinuxBunRunExecutionWorkflowIntegration (44.02s)
+3461 2026-12-01T12:43:51.5867863Z --- PASS: TestLinuxBunDeclaredEntryWorkflowIntegration (41.71s)
+3466 2026-12-01T12:43:51.5872046Z --- PASS: TestLinuxBunRunExecutionCLIRefusalIntegration (37.89s)
+3476 2026-12-01T12:43:51.5878983Z --- PASS: TestLinuxBunRunExecutionCLIIntegration (158.23s)
+3506 2026-12-01T12:50:46.3567567Z --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration (201.17s)
+3507 2026-12-01T12:50:46.3568060Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/argv (15.40s)
+3508 2026-12-01T12:50:46.3568493Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/term (15.02s)
+3509 2026-12-01T12:50:46.3568935Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/kill (15.20s)
+3510 2026-12-01T12:50:46.3569360Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/cancel (16.15s)
+3511 2026-12-01T12:50:46.3569884Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/stdout-overflow (14.83s)
+3512 2026-12-01T12:50:46.3570372Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/stderr-overflow (15.17s)
+3513 2026-12-01T12:50:46.3570844Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/outside-read (15.14s)
+3514 2026-12-01T12:50:46.3571298Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/network (15.23s)
+3515 2026-12-01T12:50:46.3571734Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/child (16.96s)
+3516 2026-12-01T12:50:46.3572239Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/comm-spoof (15.11s)
+3517 2026-12-01T12:50:46.3572708Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/readonly (15.27s)
+3518 2026-12-01T12:50:46.3573171Z     --- PASS: TestLinuxBunProgramExecutionBoundaryIntegration/deadline (31.67s)
+3524 2026-12-01T12:50:46.3577957Z --- PASS: TestLinuxBunProgramExecutionWorkflowIntegration (46.72s)
+3534 2026-12-01T12:50:46.3585117Z --- PASS: TestLinuxBunProgramExecutionCLIIntegration (166.79s)

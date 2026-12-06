@@ -10,7 +10,7 @@ import (
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/evidence/local"
-	inspectioncargo "github.com/rahoney/heliopause/internal/inspection/cargo"
+	"github.com/rahoney/heliopause/internal/hosttool"
 	inspectionbuild "github.com/rahoney/heliopause/internal/inspection/projectbuild"
 	"github.com/rahoney/heliopause/internal/policy"
 	"github.com/rahoney/heliopause/internal/promotion"
@@ -71,7 +71,7 @@ func (s *cargoUpdateService) Fetch(ctx context.Context, install domain.InstallCo
 	return service.Fetch(ctx, install)
 }
 
-func newCargoServices(resolver *sandbox.CargoResolver, executor sandbox.TrustedExecutor, observer sandbox.TraceObserver) (add *application.CargoAddService, build *application.CargoBuildService, update *cargoUpdateService, resultErr error) {
+func newCargoServices(ctx context.Context, resolver *sandbox.CargoResolver, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (add *application.CargoAddService, build *application.CargoBuildService, update *cargoUpdateService, resultErr error) {
 	cacheRoot, err := os.UserCacheDir()
 	if err != nil {
 		return nil, nil, nil, err
@@ -86,7 +86,7 @@ func newCargoServices(resolver *sandbox.CargoResolver, executor sandbox.TrustedE
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	inspector, err := inspectioncargo.NewStaticInspector(intakeRoot)
+	inspector, err := newCargoInspector(ctx, intakeRoot, executor, observer)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -118,7 +118,7 @@ func newCargoServices(resolver *sandbox.CargoResolver, executor sandbox.TrustedE
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	backend, err := sandbox.NewLinuxObservedCargoBuilder(intakeRoot, executor, observer)
+	backend, err := sandbox.NewLinuxObservedCargoBuilder(intakeRoot, executor, observer.Observer())
 	if err != nil {
 		return nil, nil, nil, err
 	}

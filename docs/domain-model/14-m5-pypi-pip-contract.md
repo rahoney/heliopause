@@ -127,6 +127,7 @@ required-success 규칙을 이 범위에서 명시적으로 대체한다.
 sdist는 build를 필요로 할 수 있는 executable Artifact다. source archive 또는 PEP 517 backend는 Host에서 실행하지 않는다.
 
 - sdist는 `.tar.gz`, single top-level directory, matching normalized filename/name/version, `PKG-INFO`, `pyproject.toml` 및 bounded regular-file containment를 요구한다. legacy `setup.py` fallback, missing `build-backend`, malformed/in-tree `backend-path`, archive path escape/symlink/special file은 M5 automatic path에서 unsupported다.
+- POSIX PAX 아카이브에는 일반 USTAR 헤더와 PAX 확장 헤더가 함께 있을 수 있다. 형식 검증은 아카이브 전체에서 PAX 확장 항목을 확인하고 모든 멤버에 기존 경로·유형·크기 검사를 적용한다.
 - static inspection은 `PKG-INFO`, `pyproject.toml`의 `[build-system]`, declared build requirements와 runtime requirements를 extraction 없이 제한된 archive reader로 확인한다. build requirements는 runtime dependency보다 낮은 신뢰 등급이 아니며 각각 exact resolution → intake → verification → static/dynamic inspection을 거친다.
 - 모든 declared build requirement가 current Verified candidate graph에 포함된 뒤에만 M3 gVisor Sandbox에서 `pip wheel --no-index --no-deps --no-build-isolation`을 실행한다. Sandbox는 verified source/build wheels 외 mount, credential, network와 Host Python을 받지 않는다.
 - PEP 517 hook이 graph 밖 requirement를 요청하거나 output wheel을 하나로 결정할 수 없으면 build를 중단하고 `MANUAL_REVIEW`한다. build runtime, source digest, build-requirement identities/digests, build-system config digest, command identity와 normalized observation은 Evidence로 연결한다.

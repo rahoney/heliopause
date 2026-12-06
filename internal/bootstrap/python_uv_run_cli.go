@@ -73,13 +73,13 @@ func uvRunExecutionPlatform(goos, arch string) error {
 	}
 	return nil
 }
-func runUVRunExecution(ctx context.Context, command *cobra.Command, executor *hosttool.Executor, observer sandbox.TraceObserver) (resultErr error) {
-	return runPythonNativeExecution(ctx, command, executor, observer, false)
+func runUVRunExecution(ctx context.Context, command *cobra.Command, executor *hosttool.Executor, observer sandbox.TraceObserver, supervisor *sandbox.ObserverSupervisor) (resultErr error) {
+	return runPythonNativeExecution(ctx, command, executor, observer, supervisor, false)
 }
-func runPipxRunExecution(ctx context.Context, command *cobra.Command, executor *hosttool.Executor, observer sandbox.TraceObserver) error {
-	return runPythonNativeExecution(ctx, command, executor, observer, true)
+func runPipxRunExecution(ctx context.Context, command *cobra.Command, executor *hosttool.Executor, observer sandbox.TraceObserver, supervisor *sandbox.ObserverSupervisor) error {
+	return runPythonNativeExecution(ctx, command, executor, observer, supervisor, true)
 }
-func runPythonNativeExecution(ctx context.Context, command *cobra.Command, executor *hosttool.Executor, observer sandbox.TraceObserver, pipx bool) (resultErr error) {
+func runPythonNativeExecution(ctx context.Context, command *cobra.Command, executor *hosttool.Executor, observer sandbox.TraceObserver, supervisor *sandbox.ObserverSupervisor, pipx bool) (resultErr error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return err
@@ -91,7 +91,7 @@ func runPythonNativeExecution(ctx context.Context, command *cobra.Command, execu
 		return err
 	}
 	runtime := sandbox.PinnedPythonRuntime()
-	static, err := inspectionpypi.NewStaticInspector(intakeRoot, artifactpypi.WheelTarget{Python: runtime.InterpreterTag, ABI: runtime.ABITag, Platform: runtime.PlatformTag})
+	static, err := newPyPIStaticInspector(ctx, intakeRoot, artifactpypi.WheelTarget{Python: runtime.InterpreterTag, ABI: runtime.ABITag, Platform: runtime.PlatformTag}, executor, supervisor)
 	if err != nil {
 		return err
 	}

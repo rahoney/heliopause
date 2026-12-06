@@ -98,6 +98,9 @@ func stageCheckedWire(ctx context.Context, reader io.Reader, peer *controllerPee
 	if !bytes.Equal(marker, []byte(wireStagedMarker)) {
 		return nil, ErrProtocol
 	}
+	if _, err := measureProtectedSourceScanner(ctx, directory, release.manifest); err != nil {
+		return nil, errors.Join(ErrProtocol, err)
+	}
 	sbom, err := readProtected(ctx, filepath.Join(directory, "helox-release-sbom.cdx.json"), 8<<20)
 	if err != nil {
 		return nil, err

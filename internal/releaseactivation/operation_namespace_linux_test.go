@@ -198,8 +198,8 @@ func operationFixture(t *testing.T, kind string) (*rootActivation, *operationSer
 	if err := oldStage.Close(); err != nil {
 		t.Fatal(err)
 	}
-	oldView := InstalledRelease{registration{registrationSchema, "NATIVE", old.manifest.Version(), old.manifest.SHA256(), 1000, 1000}, old.manifest, []byte("mocked-old-proof")}
-	nextView := InstalledRelease{registration{registrationSchema, "NATIVE", next.manifest.Version(), next.manifest.SHA256(), 1000, 1000}, next.manifest, []byte("mocked-new-proof")}
+	oldView := InstalledRelease{record: registration{registrationSchema, "NATIVE", old.manifest.Version(), old.manifest.SHA256(), 1000, 1000}, manifest: old.manifest, proof: []byte("mocked-old-proof")}
+	nextView := InstalledRelease{record: registration{registrationSchema, "NATIVE", next.manifest.Version(), next.manifest.SHA256(), 1000, 1000}, manifest: next.manifest, proof: []byte("mocked-new-proof")}
 	record, err := json.Marshal(oldView.record)
 	if err != nil {
 		t.Fatal(err)

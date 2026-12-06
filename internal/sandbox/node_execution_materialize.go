@@ -124,7 +124,7 @@ func (b *Backend) withMaterializedNodeInputs(ctx context.Context, fingerprint st
 	}
 	capability, err := b.probe(ctx)
 	if err != nil || !capability.Available {
-		return errors.Join(errNodeMaterialization, err)
+		return errors.Join(errNodeMaterialization, err, ctx.Err(), context.Cause(ctx))
 	}
 	session, err := b.newSessionID()
 	if err != nil || session.String() == "" {

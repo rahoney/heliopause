@@ -23,6 +23,7 @@ func ProjectDependencyNodeID(identity ResolvedArtifactIdentity) (DependencyNodeI
 type InspectedProjectSet struct {
 	snapshot    ProjectDependencySnapshot
 	inspections []DependencyInspection
+	control     ProjectControlInspection
 }
 
 func NewInspectedProjectSet(snapshot ProjectDependencySnapshot, inspections []DependencyInspection) (InspectedProjectSet, error) {
@@ -103,6 +104,9 @@ type ProjectVerifiedSet struct {
 func NewProjectVerifiedSet(inspected InspectedProjectSet, decision PolicyDecision) (ProjectVerifiedSet, error) {
 	if !inspected.Valid() || decision.decision != DecisionAllow || decision.policyID == "" {
 		return ProjectVerifiedSet{}, errors.New("project verified set requires a complete inspected snapshot and ALLOW")
+	}
+	if control, present := inspected.ControlInspection(); present && !control.Passed() {
+		return ProjectVerifiedSet{}, errors.New("project verified set contains an unapproved control")
 	}
 	for _, inspection := range inspected.inspections {
 		if inspection.decision.decision != DecisionAllow {

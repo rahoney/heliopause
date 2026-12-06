@@ -83,7 +83,7 @@ func validatePipxInspectionClientOrder(contents string) []string {
 		"haa_start_policy_helper",
 		"bash scripts/ci-pipx-runtime.sh graph",
 		"go test -c -tags=realcorpus -o \"$RUNNER_TEMP/helox-releaseactivation-test\" ./internal/releaseactivation",
-		"go test -c -tags=realcorpus -o \"$RUNNER_TEMP/helox-releaseinstall-test\" ./internal/releaseinstall",
+		"CGO_ENABLED=0 go test -c -tags=realcorpus -o \"$RUNNER_TEMP/helox-releaseinstall-test\" ./internal/releaseinstall",
 		"bash scripts/ci-pipx-runtime.sh namespace",
 		"haa_install_ci_client \"$RUNNER_TEMP/helox\"",
 		"haa_start_policy_helper",

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/rahoney/heliopause/internal/application"
@@ -14,6 +15,7 @@ import (
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/policy"
 	"github.com/rahoney/heliopause/internal/releaseactivation"
+	"github.com/rahoney/heliopause/internal/runtimeidentity"
 	"github.com/rahoney/heliopause/internal/testutil/fakeworkflow"
 )
 
@@ -109,6 +111,33 @@ func TestProtectedCompatibilityHealthDiagnosisAndRollback(t *testing.T) {
 			})
 			if test.healthy && err != nil || !test.healthy && !errors.Is(err, releaseactivation.ErrHealth) {
 				t.Fatalf("health error=%v, healthy=%v", err, test.healthy)
+			}
+		})
+	}
+}
+
+func TestSourceContentScannerLegacySupplyIsOnlyUsedForNPM(t *testing.T) {
+	legacy := runtimeidentity.LegacySourceScannerImage()
+	scan, supply, err := newSourceContentScanner(nil, nil, legacy, false)
+	if err != nil || scan != nil || supply.String() != "" {
+		t.Fatalf("legacy scanner must leave Python on its existing inspection path: %v", err)
+	}
+
+	current := legacy
+	current.ArchiveSHA256 = strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name        string
+		image       runtimeidentity.SourceScannerImage
+		allowLegacy bool
+	}{
+		{"legacy npm", legacy, true},
+		{"release-bound Python", current, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A selected supply must still fail if the protected observer is missing.
+			scan, _, err := newSourceContentScanner(nil, nil, tc.image, tc.allowLegacy)
+			if err == nil || scan != nil {
+				t.Fatal("scanner selection silently skipped the protected runtime requirement")
 			}
 		})
 	}

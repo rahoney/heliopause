@@ -928,6 +928,7 @@ func (s *Local) Finish(ctx context.Context, outerFinalizersClosed bool) error {
 			return errors.New("intake remains accounted: consumer finalization is active or unproven")
 		}
 		var failures []error
+		var records []resourceRecord
 		for key := range s.owned {
 			record, exists := s.entries[key]
 			if !exists || record.Kind != "intake" {
@@ -961,26 +962,59 @@ func (s *Local) Finish(ctx context.Context, outerFinalizersClosed bool) error {
 				failures = append(failures, fmt.Errorf("intake %s remains accounted: complete observation/last-use proof is unavailable", record.Run))
 				continue
 			}
+			records = append(records, record)
 		}
 		// Inputs can be shared by another node's runtime. An incomplete member
 		// protects the command's entire set, including its supporting inputs.
 		if len(failures) != 0 {
 			return errors.Join(failures...)
 		}
-		for key := range s.owned {
-			record, exists := s.entries[key]
-			if !exists || record.Kind != "intake" {
-				continue
+		sort.Slice(records, func(i, j int) bool { return records[i].LogicalBytes > records[j].LogicalBytes })
+		var journalMu sync.Mutex
+		var journalErr error
+		appendEvent := func(event journalEvent) error {
+			journalMu.Lock()
+			defer journalMu.Unlock()
+			// An append can fail after writing. Leave the tail for replay before
+			// permitting another transition on this journal.
+			if journalErr == nil {
+				journalErr = s.append(event)
 			}
-			if err := s.removeSealedIntake(ctx, record); err != nil {
-				failures = append(failures, fmt.Errorf("intake %s cleanup: %w", record.Run, err))
+			return journalErr
+		}
+		// The outer store and file locks cover the workers until they all
+		// return. Workers do filesystem I/O on separate intake directories.
+		const cleanupWorkers = 2
+		for start := 0; start < len(records); start += cleanupWorkers {
+			if err := ctx.Err(); err != nil {
+				failures = append(failures, err)
+				break
+			}
+			batch := records[start:min(start+cleanupWorkers, len(records))]
+			completions := make(chan error, len(batch))
+			for _, record := range batch {
+				go func() {
+					err := s.removeSealedIntake(ctx, record, appendEvent)
+					if err != nil {
+						err = fmt.Errorf("intake %s cleanup: %w", record.Run, err)
+					}
+					completions <- err
+				}()
+			}
+			for range batch {
+				if err := <-completions; err != nil {
+					failures = append(failures, err)
+				}
+			}
+			if journalErr != nil {
+				break
 			}
 		}
 		return errors.Join(failures...)
 	})
 }
 
-func (s *Local) removeSealedIntake(ctx context.Context, record resourceRecord) (resultErr error) {
+func (s *Local) removeSealedIntake(ctx context.Context, record resourceRecord, appendEvent func(journalEvent) error) (resultErr error) {
 	current, err := s.intake.Lstat(record.Target)
 	if err != nil || !matchesIdentity(current, record.Identity) {
 		return errors.New("intake cleanup directory identity is unknown")
@@ -1004,7 +1038,7 @@ func (s *Local) removeSealedIntake(ctx context.Context, record resourceRecord) (
 	}
 	deleting := record
 	deleting.Phase = "DELETING"
-	if err := s.append(journalEvent{"deleting", deleting}); err != nil {
+	if err := appendEvent(journalEvent{"deleting", deleting}); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -1061,7 +1095,7 @@ func (s *Local) removeSealedIntake(ctx context.Context, record resourceRecord) (
 	}
 	removed := record
 	removed.Phase = "REMOVED"
-	return s.append(journalEvent{"removed", removed})
+	return appendEvent(journalEvent{"removed", removed})
 }
 
 func verifySealedIntakeMember(ctx context.Context, root *os.Root, name string, expected measuredMember) error {

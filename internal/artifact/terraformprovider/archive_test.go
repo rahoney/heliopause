@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"debug/elf"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -100,6 +101,39 @@ func TestInspectPackageStandardHashAndExecutionSurfaces(t *testing.T) {
 	cancel()
 	if _, e := InspectPackage(ctx, b, "hashicorp/random@3.7.2"); e == nil {
 		t.Fatal("cancelled inspection accepted")
+	}
+}
+
+func TestInspectPackageRecordsELFPermissions(t *testing.T) {
+	const executable = "terraform-provider-random_v3.7.2_x5"
+	for _, tc := range []struct {
+		name      string
+		loadFlags elf.ProgFlag
+		stack     []elf.ProgFlag
+		want      ELFPermissions
+	}{
+		{"writable-data", elf.PF_R | elf.PF_W, nil, ELFPermissions{}},
+		{"executable-text", elf.PF_R | elf.PF_X, nil, ELFPermissions{ExecutableLoads: 1}},
+		{"writable-text-nonexecuting-stack", elf.PF_R | elf.PF_W | elf.PF_X, []elf.ProgFlag{elf.PF_R | elf.PF_W}, ELFPermissions{ExecutableLoads: 1, WritableExecutableLoads: 1, StackHeaders: 1}},
+		{"executable-stack", elf.PF_R, []elf.ProgFlag{elf.PF_R | elf.PF_W | elf.PF_X}, ELFPermissions{StackHeaders: 1, ExecutableStackHeaders: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := providerELFFixture()
+			binary.LittleEndian.PutUint32(body[68:], uint32(tc.loadFlags))
+			for i, flags := range tc.stack {
+				const headerSize = 56
+				offset := 64 + (i+1)*headerSize
+				body = append(body, make([]byte, offset+headerSize-len(body))...)
+				binary.LittleEndian.PutUint32(body[offset:], uint32(elf.PT_GNU_STACK))
+				binary.LittleEndian.PutUint32(body[offset+4:], uint32(flags))
+			}
+			binary.LittleEndian.PutUint16(body[56:], uint16(1+len(tc.stack)))
+			bundle := packageFixture(t, []string{executable}, []os.FileMode{0o755}, [][]byte{body})
+			contents, err := InspectPackage(context.Background(), bundle, "hashicorp/random@3.7.2")
+			if err != nil || contents.ELFPermissions != tc.want {
+				t.Fatalf("ELF permissions = %+v, want %+v, err = %v", contents.ELFPermissions, tc.want, err)
+			}
+		})
 	}
 }
 

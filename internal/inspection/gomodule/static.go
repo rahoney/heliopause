@@ -7,8 +7,10 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"maps"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/mod/modfile"
@@ -30,6 +32,10 @@ func NewStaticInspector(intakeRoot string) (*StaticInspector, error) {
 }
 
 func (i *StaticInspector) Inspect(ctx context.Context, artifact domain.AcquiredArtifact) (domain.InspectionReport, error) {
+	return i.inspect(ctx, artifact, nil)
+}
+
+func (i *StaticInspector) inspect(ctx context.Context, artifact domain.AcquiredArtifact, collect func(string, []byte) error) (domain.InspectionReport, error) {
 	if ctx == nil || ctx.Err() != nil || i == nil {
 		return domain.InspectionReport{}, errors.New("go module static inspection request is invalid")
 	}
@@ -55,7 +61,8 @@ func (i *StaticInspector) Inspect(ctx context.Context, artifact domain.AcquiredA
 	if err != nil {
 		return report(artifact, "M12_GO_MODULE_ARCHIVE_INVALID")
 	}
-	for _, file := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		file := files[name]
 		if err := ctx.Err(); err != nil {
 			return domain.InspectionReport{}, err
 		}
@@ -84,6 +91,11 @@ func (i *StaticInspector) Inspect(ctx context.Context, artifact domain.AcquiredA
 		// remain data; go generate and arbitrary tool execution are not invoked.
 		if _, err := parser.ParseFile(token.NewFileSet(), "module.go", body, parser.AllErrors|parser.SkipObjectResolution); err != nil {
 			return report(artifact, "M12_GO_SOURCE_INVALID")
+		}
+		if collect != nil {
+			if err := collect(rel, body); err != nil {
+				return domain.InspectionReport{}, err
+			}
 		}
 	}
 	return report(artifact, "")

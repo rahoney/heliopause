@@ -99,6 +99,15 @@ func checkWorkflow(root, relativePath string, validate func(string) []string) er
 		} else {
 			findings = append(findings, validateBunRuntimeScript(string(script))...)
 		}
+		supplyPath := filepath.Join(root, "scripts", "ci-runtime-supply.sh")
+		supplyInfo, supplyErr := os.Lstat(supplyPath)
+		if supplyErr != nil || !supplyInfo.Mode().IsRegular() || supplyInfo.Size() > outputLimit {
+			findings = append(findings, "CI runtime supply owner is unavailable or not a bounded regular file")
+		} else if supply, err := os.ReadFile(supplyPath); err != nil {
+			findings = append(findings, "CI runtime supply owner cannot be read")
+		} else {
+			findings = append(findings, validateCIRuntimeSupplyScript(string(supply))...)
+		}
 		script, err = os.ReadFile(filepath.Join(root, "scripts", "ci-pipx-runtime.sh"))
 		if err != nil {
 			findings = append(findings, "pipx runtime qualification script is unavailable")
@@ -177,6 +186,7 @@ func validateCIWorkflow(contents, selectedGo string) []string {
 	findings = append(findings, validateResponderSourceOrder(contents)...)
 	findings = append(findings, validateCUDAQualificationScope(contents)...)
 	findings = append(findings, validateIntegrationSuites(contents)...)
+	findings = append(findings, validateCIRuntimePrefetch(contents)...)
 	findings = append(findings, validateKernelTerminalQualification(contents)...)
 	findings = append(findings, validatePlatformBuildCache(contents)...)
 	findings = append(findings, validateGoWorkflowVersions(contents, selectedGo)...)
@@ -896,9 +906,7 @@ func validatePNPMReleaseSupply(contents string) []string {
 	return validateOrderedNativeReleaseSupply(contents, "pnpm", []string{
 		`go run ./scripts/generate-runtime-lock.go -check`,
 		`pnpm_archive="$RUNNER_TEMP/helox-pnpm-linux-x64.tar.gz"`,
-		`pnpm_url="$(jq -er '.pnpm_tool.archive.url' scripts/runtimes.lock.json)"`,
-		`pnpm_size="$(jq -er '.pnpm_tool.archive.size' scripts/runtimes.lock.json)"`,
-		`curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --max-filesize "$pnpm_size" --output "$pnpm_archive" "$pnpm_url"`,
+		`timeout --signal=TERM --kill-after=5s 120s bash scripts/ci-runtime-supply.sh pnpm "$pnpm_archive"`,
 		`go run ./scripts/update-runtime materialize-pnpm \`,
 		`--root "$GITHUB_WORKSPACE" \`,
 		`--archive "$pnpm_archive" \`,
@@ -916,9 +924,7 @@ func validateBunReleaseSupply(contents string) []string {
 	return validateOrderedNativeReleaseSupply(contents, "bun", []string{
 		`go run ./scripts/generate-runtime-lock.go -check`,
 		`bun_archive="$RUNNER_TEMP/helox-bun-linux-x64.zip"`,
-		`bun_url="$(jq -er '.bun_tool.archive.url' scripts/runtimes.lock.json)"`,
-		`bun_size="$(jq -er '.bun_tool.archive.size' scripts/runtimes.lock.json)"`,
-		`curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --max-filesize "$bun_size" --output "$bun_archive" "$bun_url"`,
+		`timeout --signal=TERM --kill-after=5s 120s bash scripts/ci-runtime-supply.sh bun "$bun_archive"`,
 		`go run ./scripts/update-runtime materialize-bun --root "$GITHUB_WORKSPACE" --archive "$bun_archive" --output "$dist/bun-linux-amd64" --notices-output "$dist/bun-NOTICE.txt"`,
 		`rm -- "$bun_archive"`,
 		`go run ./scripts/release-packages \`,

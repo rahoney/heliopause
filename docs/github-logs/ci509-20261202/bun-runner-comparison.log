@@ -1,0 +1,15 @@
+GitHub Actions job logs, read-only fetch on 2026-12-02. Line numbers refer to each original job log.
+CI #501 job 142628071463:
+1 2026-12-01T12:09:41.9709868Z Current runner version: '2.338.2'
+8 2026-12-01T12:09:41.9732081Z Region: us-west-2
+9 2026-12-01T12:09:41.9732497Z Cloud: AWS
+18 2026-12-01T12:09:41.9736816Z Version: 20261122.23.1
+106 2026-12-01T12:09:50.4302611Z From https://github.com/rahoney/heliopause
+CI #502 job 143296462018:
+1 2026-12-02T07:33:22.5722220Z Current runner version: '2.338.2'
+8 2026-12-02T07:33:22.5744365Z Region: us-west-2
+9 2026-12-02T07:33:22.5744766Z Cloud: AWS
+18 2026-12-02T07:33:22.5748933Z Version: 20261122.23.1
+106 2026-12-02T07:33:29.9668147Z From https://github.com/rahoney/heliopause
+3294 2026-12-02T07:48:59.4427360Z curl: (28) Failed to connect to github.com port 443 after 15003 ms: Timeout was reached
+The jobs ran on distinct worker IDs. The subset above omits those IDs because they are not needed to explain the connection failure.

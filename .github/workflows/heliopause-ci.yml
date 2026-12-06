@@ -277,6 +277,18 @@ jobs:
           go-version: '1.27.4'
           check-latest: false
           cache: false
+      - name: Prefetch exact Bun or PNPM archive before native build
+        if: ${{ matrix.suite == 'bun' || matrix.suite == 'pnpm' }}
+        shell: /bin/bash --noprofile --norc -e -u -o pipefail {0}
+        env:
+          HAA_RUNTIME_KIND: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          if [ "$HELOX_CI_CUDA_ONLY" = true ]; then exit 0; fi
+          go run ./scripts/generate-runtime-lock.go -check
+          prefetch="$RUNNER_TEMP/haa-prefetch-$HAA_RUNTIME_KIND.archive"
+          timeout --signal=TERM --kill-after=5s 120s bash scripts/ci-runtime-supply.sh "$HAA_RUNTIME_KIND" "$prefetch"
+          rm -- "$prefetch"
       - name: Install pinned runtime and run lifecycle integration
         shell: /bin/bash --noprofile --norc -e -u -o pipefail {0}
         env:
@@ -636,7 +648,8 @@ jobs:
           bash scripts/ci-pipx-runtime.sh graph
           fi # suite
           go test -c -tags=realcorpus -o "$RUNNER_TEMP/helox-releaseactivation-test" ./internal/releaseactivation
-          go test -c -tags=realcorpus -o "$RUNNER_TEMP/helox-releaseinstall-test" ./internal/releaseinstall
+          # The interruption probe re-execs after its private /usr/lib overmount.
+          CGO_ENABLED=0 go test -c -tags=realcorpus -o "$RUNNER_TEMP/helox-releaseinstall-test" ./internal/releaseinstall
           if haa_ci_suite pipx; then
           bash scripts/ci-pipx-runtime.sh namespace
           fi # suite

@@ -21,8 +21,18 @@ type PackageContents struct {
 	Files            map[string][]byte
 	Executable       string
 	ExecutableDigest string
+	ELFPermissions   ELFPermissions
 	H1               string
 	ZH               string
+}
+
+// ELFPermissions records permissions declared by program headers. If there
+// are no GNU stack headers, the file does not declare stack permissions here.
+type ELFPermissions struct {
+	ExecutableLoads         int
+	WritableExecutableLoads int
+	StackHeaders            int
+	ExecutableStackHeaders  int
 }
 
 // InspectPackage reads every ZIP member through its CRC-checked bounded reader,
@@ -66,11 +76,16 @@ func InspectPackage(ctx context.Context, bundle Bundle, reference string) (Packa
 		}
 		isELF := bytes.HasPrefix(body, []byte{0x7f, 'E', 'L', 'F'})
 		if executableName.MatchString(name) {
-			if result.Executable != "" || mode.Perm() != 0o755 || !isELF || inspectProviderELF(body) != nil {
+			if result.Executable != "" || mode.Perm() != 0o755 || !isELF {
+				return PackageContents{}, errors.New("terraform provider executable is ambiguous or unsupported")
+			}
+			permissions, err := inspectProviderELF(body)
+			if err != nil {
 				return PackageContents{}, errors.New("terraform provider executable is ambiguous or unsupported")
 			}
 			result.Executable = name
 			result.ExecutableDigest = sha256Hex(body)
+			result.ELFPermissions = permissions
 		} else if mode.Perm()&0o111 != 0 || isELF || strings.HasPrefix(name, "terraform-provider-") {
 			return PackageContents{}, errors.New("terraform provider package has an unexpected execution surface")
 		}
@@ -89,22 +104,38 @@ func InspectPackage(ctx context.Context, bundle Bundle, reference string) (Packa
 	return result, nil
 }
 
-func inspectProviderELF(body []byte) error {
+func inspectProviderELF(body []byte) (ELFPermissions, error) {
 	if len(body) < 64 || body[4] != 2 || body[5] != 1 || body[6] != 1 {
-		return errors.New("unsupported provider ELF")
+		return ELFPermissions{}, errors.New("unsupported provider ELF")
 	}
 	file, err := elf.NewFile(bytes.NewReader(body))
 	if err != nil {
-		return err
+		return ELFPermissions{}, err
 	}
 	defer file.Close()
 	if file.Class != elf.ELFCLASS64 || file.Data != elf.ELFDATA2LSB || file.Machine != elf.EM_X86_64 || (file.Type != elf.ET_EXEC && file.Type != elf.ET_DYN) || len(file.Progs) == 0 || len(file.Progs) > 128 || len(file.Sections) > 4096 {
-		return errors.New("unsupported provider ELF platform or layout")
+		return ELFPermissions{}, errors.New("unsupported provider ELF platform or layout")
 	}
+	var permissions ELFPermissions
 	for _, program := range file.Progs {
 		if program.Off > uint64(len(body)) || program.Filesz > uint64(len(body))-program.Off || program.Filesz > program.Memsz {
-			return errors.New("invalid provider ELF program bounds")
+			return ELFPermissions{}, errors.New("invalid provider ELF program bounds")
+		}
+		executable := program.Flags&elf.PF_X != 0
+		switch program.Type {
+		case elf.PT_LOAD:
+			if executable {
+				permissions.ExecutableLoads++
+				if program.Flags&elf.PF_W != 0 {
+					permissions.WritableExecutableLoads++
+				}
+			}
+		case elf.PT_GNU_STACK:
+			permissions.StackHeaders++
+			if executable {
+				permissions.ExecutableStackHeaders++
+			}
 		}
 	}
-	return nil
+	return permissions, nil
 }

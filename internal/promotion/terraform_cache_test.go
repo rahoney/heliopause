@@ -14,6 +14,7 @@ import (
 	artifactterraform "github.com/rahoney/heliopause/internal/artifact/terraformprovider"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	evidencelocal "github.com/rahoney/heliopause/internal/evidence/local"
+	"github.com/rahoney/heliopause/internal/inspection/content"
 )
 
 func newTerraformPromotionFixture(t *testing.T) (*TerraformProjectPromotion, domain.InstallContext) {
@@ -231,11 +232,30 @@ func terraformApprovedFixture(t *testing.T, p *TerraformProjectPromotion, g *app
 	if e != nil {
 		t.Fatal(e)
 	}
+	memberDigest, e := domain.NewSHA256Digest(contents.ExecutableDigest)
+	if e != nil {
+		t.Fatal(e)
+	}
+	native, e := content.InspectELF(context.Background(), acquired, contents.Executable, contents.Files[contents.Executable], 0o755, memberDigest)
+	if e != nil {
+		t.Fatal(e)
+	}
+	checks = append(checks, native.Executions()...)
+	evidence = append(evidence, native.Evidence()...)
 	refs, e := store.Record(context.Background(), run, evidence, checks...)
 	if e != nil {
 		t.Fatal(e)
 	}
-	entry, e := domain.NewDependencyInspection(nodeID, run, acquired, checks, refs, allow, cacheFixturePlan(t, run, acquired, []string{"terraform-signed-package", "terraform-provider-static", "terraform-provider-dynamic"}))
+	plan := cacheFixturePlan(t, run, acquired, []string{"terraform-signed-package", "terraform-provider-static", "terraform-provider-dynamic"})
+	nativeRequirements, e := content.BinaryChecks()
+	if e != nil {
+		t.Fatal(e)
+	}
+	plan, e = domain.NewCheckPlan(run, acquired, append(plan.Requirements(), nativeRequirements...))
+	if e != nil {
+		t.Fatal(e)
+	}
+	entry, e := domain.NewDependencyInspection(nodeID, run, acquired, checks, refs, allow, plan)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -248,6 +268,56 @@ func terraformApprovedFixture(t *testing.T, p *TerraformProjectPromotion, g *app
 		t.Fatal(e)
 	}
 	return update, set, file
+}
+
+func TestTerraformCacheRequiresCurrentBinaryApproval(t *testing.T) {
+	ctx := context.Background()
+	promoter, install := newTerraformPromotionFixture(t)
+	guard, err := promoter.Begin(ctx, install)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Close()
+	_, current, _ := terraformApprovedFixture(t, promoter, guard)
+	doc, err := promoter.cache.approval(ctx, current)
+	if err != nil || doc.Schema != 2 || len(doc.Entries) != 1 || len(doc.Entries[0].Evidence) != 7 {
+		t.Fatalf("current approval did not retain binary proof: %+v %v", doc, err)
+	}
+	entry := &doc.Entries[0]
+	currentDigest := entry.ExecutableDigest
+	entry.ExecutableDigest = strings.Repeat("b", 64)
+	if err := promoter.cache.verifyRecordedApproval(ctx, doc); err == nil {
+		t.Fatal("binary proof for a different executable was accepted")
+	}
+	entry.ExecutableDigest = currentDigest
+	entry.Evidence = entry.Evidence[:5]
+	if err := promoter.cache.verifyRecordedApproval(ctx, doc); err == nil {
+		t.Fatal("current receipt without binary proof was accepted")
+	}
+	doc.Schema = 1
+	if err := promoter.cache.verifyRecordedApproval(ctx, doc); err != nil {
+		t.Fatal("past receipt lost its original approval semantics", err)
+	}
+	inspected := current.Inspected()
+	initial := inspected.Inspections()[0]
+	checks := initial.Checks()[:3]
+	refs := initial.Evidence()[:5]
+	plan := cacheFixturePlan(t, initial.RunID(), initial.Artifact(), []string{"terraform-signed-package", "terraform-provider-static", "terraform-provider-dynamic"})
+	oldEntry, err := domain.NewDependencyInspection(initial.Node(), initial.RunID(), initial.Artifact(), checks, refs, initial.PolicyDecision(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInspected, err := domain.NewInspectedProjectSet(inspected.Snapshot(), []domain.DependencyInspection{oldEntry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := domain.NewProjectVerifiedSet(oldInspected, current.Decision())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := promoter.cache.StageProject(ctx, old); err == nil || !strings.Contains(err.Error(), "binary coverage") {
+		t.Fatal("previous receipt authorized a fresh staging operation", err)
+	}
 }
 
 func TestTerraformCacheRequiresExactEnvironmentRecords(t *testing.T) {

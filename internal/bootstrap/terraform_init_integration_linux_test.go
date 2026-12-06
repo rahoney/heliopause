@@ -23,6 +23,15 @@ func TestLinuxTerraformInitIntegration(t *testing.T) {
 	if os.Getenv("HELOX_TERRAFORM_INIT_INTEGRATION") != "1" {
 		t.Skip("requires pinned Linux gVisor and authenticated helper")
 	}
+	expectedEvidence := map[string]string{
+		"terraform-signed-package-result":                                     "terraform-signed-package",
+		"terraform-provider-static-result":                                    "terraform-provider-static",
+		"terraform-provider-dynamic-result":                                   "terraform-provider-dynamic",
+		"terraform-workspace-" + string(domain.SandboxEnvironmentMinimal):     "terraform-provider-dynamic",
+		"terraform-workspace-" + string(domain.SandboxEnvironmentDevelopment): "terraform-provider-dynamic",
+		"binary-content-coverage":                                             "binary-content",
+		"binary-content-signals-summary":                                      "binary-content-signals",
+	}
 	for _, fixture := range []struct {
 		name, reference, requirements, lock string
 		count                               int
@@ -108,6 +117,7 @@ func TestLinuxTerraformInitIntegration(t *testing.T) {
 						Promotion string `json:"promotion_status"`
 						Entries   []struct {
 							Checks []struct {
+								ID       string `json:"id"`
 								Required bool
 								Status   string `json:"execution_status"`
 							} `json:"checks"`
@@ -121,17 +131,21 @@ func TestLinuxTerraformInitIntegration(t *testing.T) {
 						t.Fatal("default init lost complete installation", out.String())
 					}
 					for _, entry := range report.Entries {
-						required := 0
-						for _, check := range entry.Checks {
-							if check.Required {
-								required++
-								if check.Status != "COMPLETED" {
-									t.Fatal("required provider check incomplete", check)
-								}
-							}
+						missing := map[string]bool{
+							"terraform-signed-package": true, "terraform-provider-static": true,
+							"terraform-provider-dynamic": true, "binary-content": true,
 						}
-						if required != 3 {
-							t.Fatal("provider inspection coverage differs", required)
+						for _, check := range entry.Checks {
+							if !check.Required {
+								continue
+							}
+							if !missing[check.ID] || check.Status != "COMPLETED" {
+								t.Fatalf("unexpected, repeated, or incomplete required provider check: %+v", check)
+							}
+							delete(missing, check.ID)
+						}
+						if len(missing) != 0 {
+							t.Fatal("required provider checks missing", missing)
 						}
 					}
 					lockPath := filepath.Join(project, ".terraform.lock.hcl")
@@ -170,6 +184,7 @@ func TestLinuxTerraformInitIntegration(t *testing.T) {
 				var state struct {
 					Schema   int `json:"schema"`
 					Approval struct {
+						Schema  int    `json:"schema"`
 						Policy  string `json:"policy"`
 						Entries []struct {
 							Name, Version, Run, Envelope string
@@ -179,23 +194,61 @@ func TestLinuxTerraformInitIntegration(t *testing.T) {
 						} `json:"entries"`
 					} `json:"approval"`
 				}
-				if json.Unmarshal(body, &state) != nil || state.Schema != 1 || len(state.Approval.Entries) != fixture.count || state.Approval.Policy == "" {
+				if json.Unmarshal(body, &state) != nil || state.Schema != 1 || state.Approval.Schema != 2 || len(state.Approval.Entries) != fixture.count || state.Approval.Policy == "" {
 					t.Fatal("complete approval grammar/coverage missing")
 				}
 				runs := map[string]bool{}
 				for _, entry := range state.Approval.Entries {
-					if len(entry.Evidence) != 5 || entry.Run == "" || previousRuns[entry.Run] || runs[entry.Run] {
-						t.Fatal("independent source/static/dynamic Evidence or Run binding missing")
+					if _, err := domain.ParseRunID(entry.Run); err != nil || previousRuns[entry.Run] || runs[entry.Run] {
+						t.Fatalf("provider %s lacks a fresh, valid inspection Run: %q", entry.Name, entry.Run)
+					}
+					if len(entry.Evidence) != len(expectedEvidence) {
+						t.Fatalf("provider %s has %d approval records, want %d", entry.Name, len(entry.Evidence), len(expectedEvidence))
 					}
 					profiles := map[domain.SandboxEnvironmentProfile]string{}
+					seen := map[string]bool{}
 					for _, record := range entry.Evidence {
+						check, expected := expectedEvidence[record.ID]
+						if !expected || seen[record.ID] {
+							t.Fatalf("provider %s has an unexpected or repeated Evidence ID: %q", entry.Name, record.ID)
+						}
+						seen[record.ID] = true
 						body, err := os.ReadFile(filepath.Join(root, "cache", "heliopause", "evidence", entry.Run, record.ID+".json"))
 						if err != nil {
 							t.Fatal(err)
 						}
 						hash := sha256.Sum256(body)
 						if hex.EncodeToString(hash[:]) != record.SHA256 {
-							t.Fatal("provider Evidence record substituted")
+							t.Fatalf("provider %s Evidence %s digest changed", entry.Name, record.ID)
+						}
+						var fact struct {
+							Schema  string `json:"schema_version"`
+							ID      string `json:"evidence_id"`
+							Check   string `json:"check_id"`
+							Run     string `json:"run_id"`
+							Source  string `json:"source_id"`
+							Name    string `json:"name"`
+							Version string `json:"version"`
+							Variant string `json:"variant"`
+							Digest  string `json:"sha256"`
+							Summary string `json:"summary"`
+						}
+						if err := json.Unmarshal(body, &fact); err != nil {
+							t.Fatal(err)
+						}
+						if fact.Schema != "helox.evidence/v2" || fact.ID != record.ID || fact.Check != check || fact.Run != entry.Run ||
+							fact.Source != "terraform-registry" || fact.Name != entry.Name || fact.Version != entry.Version || fact.Variant != "linux/amd64" || fact.Digest != entry.Envelope {
+							t.Fatalf("provider %s Evidence %s is bound to a different check, Run, or artifact", entry.Name, record.ID)
+						}
+						if check == "binary-content" || check == "binary-content-signals" {
+							var summary struct {
+								PathDigest   string `json:"path_sha256"`
+								MemberDigest string `json:"member_sha256"`
+							}
+							pathDigest := sha256.Sum256([]byte(entry.Executable))
+							if json.Unmarshal([]byte(fact.Summary), &summary) != nil || summary.PathDigest != hex.EncodeToString(pathDigest[:]) || summary.MemberDigest != entry.ExecutableDigest {
+								t.Fatalf("provider %s Evidence %s is bound to a different executable", entry.Name, record.ID)
+							}
 						}
 						readWorkspaceEnvironmentEvidence(t, body, "terraform", entry.Run, entry.Envelope, profiles)
 					}
@@ -220,7 +273,7 @@ func TestLinuxTerraformInitIntegration(t *testing.T) {
 				}
 				previousRuns = runs
 				if fixture.reference == "" {
-					t.Logf("terraform_default_init attempt=%d providers=2 required_checks=3 fresh_runs=2 signed_source/static/dynamic/Policy/cache/atomic=COMPLETE lock=PRESERVED", attempt)
+					t.Logf("terraform_default_init attempt=%d providers=2 required_checks=4 fresh_runs=2 signed_source/static/dynamic/ELF/Policy/cache/atomic=COMPLETE lock=PRESERVED", attempt)
 				} else {
 					t.Logf("actual_terraform_init_attempt=%d %s", attempt, strings.TrimSpace(out.String()))
 				}

@@ -3,12 +3,17 @@ package githubrelease
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
+	"github.com/rahoney/heliopause/internal/artifact/publichttp"
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
 
@@ -86,4 +91,46 @@ func mustSource(t *testing.T) domain.SourceID {
 		t.Fatal(err)
 	}
 	return source
+}
+
+func TestReleaseNetworkDiagnosticSurvivesSafeOuterBoundary(t *testing.T) {
+	t.Run("metadata", func(t *testing.T) {
+		api, _ := url.Parse("https://api.github.com")
+		calls := 0
+		client, err := newClient(api, &http.Client{Transport: attestationRoundTripper(func(*http.Request) (*http.Response, error) {
+			calls++
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("PRIVATE_PEER=secret")}
+		})}, t.TempDir(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selector, err := ParseSelector("owner/repo@v1#asset")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.release(context.Background(), selector)
+		var diagnostic *publichttp.RequestError
+		if calls != 2 || !errors.As(err, &diagnostic) || strings.Contains(err.Error(), "PRIVATE_PEER") {
+			t.Fatalf("calls=%d error=%v", calls, err)
+		}
+	})
+	t.Run("signed asset", func(t *testing.T) {
+		client, err := NewPublicClient(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		client.httpClient.Transport = attestationRoundTripper(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.Host == "github.com" {
+				return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{"https://release-assets.githubusercontent.com/asset?sig=PRIVATE_SIG"}}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+			}
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("PRIVATE_SIG=secret")}
+		})
+		_, err = client.ReadPublicReleaseFile(context.Background(), "https://github.com/owner/repo/releases/download/v1/asset", 1024)
+		var diagnostic *publichttp.RequestError
+		if calls != 3 || !errors.As(err, &diagnostic) || strings.Contains(err.Error(), "PRIVATE_SIG") || strings.Contains(err.Error(), "https://") {
+			t.Fatalf("calls=%d error=%v", calls, err)
+		}
+	})
 }

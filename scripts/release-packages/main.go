@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -76,11 +75,18 @@ func buildPackages(version string, epoch int64, assets, output, lock, license st
 	content := files.Contents{}
 	if withScanner {
 		path := filepath.Join(assets, runtimeidentity.SourceScannerAssetName)
-		if err := verifySourceScannerInput(path, runtimeidentity.SourceScannerArchiveSize, runtimeidentity.MatchesSourceScannerArchive); err != nil {
+		archive, err := runtimeidentity.ReadSourceScannerFile(path, runtimeidentity.SourceScannerArchiveMaxSize)
+		if err != nil {
 			return err
 		}
+		size, digest := int64(len(archive)), fmt.Sprintf("%x", sha256.Sum256(archive))
+		if !runtimeidentity.MatchesSourceScannerArchive(digest, size) {
+			if _, err := runtimeidentity.MeasureSourceScannerImage(archive, digest, size); err != nil {
+				return fmt.Errorf("package %s differs from its fixed release supply: %w", filepath.Base(path), err)
+			}
+		}
 		notice := filepath.Join(assets, runtimeidentity.SourceScannerNoticeName)
-		if err := verifySourceScannerInput(notice, runtimeidentity.SourceScannerNoticeSize, runtimeidentity.MatchesSourceScannerNotice); err != nil {
+		if _, err := runtimeidentity.ReadSourceScannerFile(notice, runtimeidentity.SourceScannerNoticeMaxSize); err != nil {
 			return err
 		}
 		content = append(content,
@@ -163,23 +169,6 @@ func buildPackages(version string, epoch int64, assets, output, lock, license st
 		if err := errors.Join(buildErr, file.Close()); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func verifySourceScannerInput(path string, expectedSize int64, matches func(string, int64) bool) error {
-	if err := regularInput(path); err != nil {
-		return err
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	digest := sha256.New()
-	size, err := io.Copy(digest, io.LimitReader(file, expectedSize+1))
-	if err != nil || !matches(fmt.Sprintf("%x", digest.Sum(nil)), size) {
-		return fmt.Errorf("package %s differs from its fixed release supply", filepath.Base(path))
 	}
 	return nil
 }

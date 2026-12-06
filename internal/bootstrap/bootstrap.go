@@ -244,7 +244,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		if resolverErr != nil {
 			return resolverErr
 		}
-		service, projectService, upgradeService, serviceErr := newGoModuleServices(resolver)
+		service, projectService, upgradeService, serviceErr := newGoModuleServices(ctx, resolver, trustedExecutor, observerSupervisor)
 		if serviceErr != nil {
 			return serviceErr
 		}
@@ -284,7 +284,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		if resolverErr != nil {
 			return resolverErr
 		}
-		service, buildService, updateService, serviceErr := newCargoServices(resolver, trustedExecutor, processObserver)
+		service, buildService, updateService, serviceErr := newCargoServices(ctx, resolver, trustedExecutor, observerSupervisor)
 		if serviceErr != nil {
 			return serviceErr
 		}
@@ -305,7 +305,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 			return errors.New("automatic Terraform Provider installation requires Linux amd64")
 		}
-		service, upgradeService, serviceErr := newTerraformServices(trustedExecutor, processObserver)
+		service, upgradeService, serviceErr := newTerraformServices(ctx, trustedExecutor, observerSupervisor)
 		if serviceErr != nil {
 			return serviceErr
 		}
@@ -335,14 +335,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		return command.ExecuteContext(ctx)
 	}
 	if source == "pypi" && cli.SelectedPackageClient(command) == cli.UVRunPackageClient {
-		return runUVRunExecution(ctx, command, trustedExecutor, processObserver)
+		return runUVRunExecution(ctx, command, trustedExecutor, processObserver, observerSupervisor)
 	}
 	if source == "pypi" && cli.SelectedPackageClient(command) == cli.PipxRunPackageClient {
-		return runPipxRunExecution(ctx, command, trustedExecutor, processObserver)
+		return runPipxRunExecution(ctx, command, trustedExecutor, processObserver, observerSupervisor)
 	}
 
 	if source == "pypi" && cli.SelectedPackageClient(command) == cli.UVProjectPackageClient {
-		closeClient, err := bindUVProjectClient(command, trustedExecutor, processObserver)
+		closeClient, err := bindUVProjectClient(ctx, command, trustedExecutor, processObserver, observerSupervisor)
 		if err != nil {
 			return err
 		}
@@ -462,7 +462,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 			return err
 		}
 		runtimeIdentity := sandbox.PinnedPythonRuntime()
-		static, err := inspectionpypi.NewStaticInspector(filepath.Join(root, "intake"), artifactpypi.WheelTarget{Python: runtimeIdentity.InterpreterTag, ABI: runtimeIdentity.ABITag, Platform: runtimeIdentity.PlatformTag})
+		static, err := newPyPIStaticInspector(ctx, filepath.Join(root, "intake"), artifactpypi.WheelTarget{Python: runtimeIdentity.InterpreterTag, ABI: runtimeIdentity.ABITag, Platform: runtimeIdentity.PlatformTag}, trustedExecutor, observerSupervisor)
 		if err != nil {
 			return err
 		}
@@ -568,7 +568,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		if err != nil {
 			return err
 		}
-		static, err := inspectiongithub.NewStaticInspector(filepath.Join(root, "intake"))
+		static, err := inspectiongithub.NewBinaryStaticInspector(filepath.Join(root, "intake"))
 		if err != nil {
 			return err
 		}
