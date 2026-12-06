@@ -24,7 +24,7 @@ func TestPyTorchStaticReplayAllProfiles(t *testing.T) {
 			if !ok {
 				t.Fatal("profile is missing")
 			}
-			runner := &pyTorchReplayRunner{profile: profile}
+			runner := &pyTorchReplayRunner{profile: profile, pipSelections: make(map[string]int)}
 			resolver := &PyPIResolver{runner: runner, profile: profile}
 			reference, err := artifactpypi.ParseReferenceForSource("torch@2.14.0+"+name, profile.Source())
 			if err != nil {
@@ -54,6 +54,12 @@ func TestPyTorchStaticReplayAllProfiles(t *testing.T) {
 			}
 			if len(graph.Nodes()) != 29 || len(graph.Edges()) != wantEdges {
 				t.Fatalf("CUDA static graph = %d nodes / %d edges", len(graph.Nodes()), len(graph.Edges()))
+			}
+			if got := runner.pipSelections["shared2"]; got != 1 {
+				t.Fatalf("identical shared2 selection ran %d times, want 1", got)
+			}
+			if got := runner.pipSelections["nvidia-cublas"]; got != 3 {
+				t.Fatalf("changed nvidia-cublas constraints ran %d selections, want 3", got)
 			}
 			if !runner.sawExtraRequest {
 				t.Fatal("cuda-toolkit extras were not retained in the production pip request")
@@ -94,6 +100,7 @@ func TestPyTorchTraversalProjectAndCumulativeReportBoundsFailClosed(t *testing.T
 type pyTorchReplayRunner struct {
 	profile              artifactpypi.SourceProfile
 	request              string
+	pipSelections        map[string]int
 	fanout               int
 	chain                int
 	paddingBytes         int
@@ -107,6 +114,9 @@ func (r *pyTorchReplayRunner) Output(_ context.Context, _ string, arguments ...s
 	joined := strings.Join(arguments, " ")
 	if strings.Contains(joined, "--report ") {
 		r.request = arguments[len(arguments)-1]
+		if r.pipSelections != nil {
+			r.pipSelections[r.project()]++
+		}
 		r.sawExtraRequest = r.sawExtraRequest || strings.HasPrefix(r.request, "cuda-toolkit[cublas,cudart]")
 		return nil, nil
 	}

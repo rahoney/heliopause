@@ -2,10 +2,14 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/netip"
+	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	artifactgomodule "github.com/rahoney/heliopause/internal/artifact/gomodule"
@@ -13,14 +17,18 @@ import (
 
 type goResolverTestRunner struct {
 	recordingRunner
-	outputQueue [][]byte
-	outputError error
+	outputQueue      [][]byte
+	outputError      error
+	outputErrorAfter int
 }
 
 func (r *goResolverTestRunner) RunOutput(_ context.Context, writer io.Writer, binary string, arguments ...string) error {
 	r.timeline = append(r.timeline, commandCall{binary: binary, arguments: append([]string(nil), arguments...)})
 	if r.outputError != nil {
-		return r.outputError
+		if r.outputErrorAfter == 0 {
+			return r.outputError
+		}
+		r.outputErrorAfter--
 	}
 	if len(r.outputQueue) == 0 {
 		return errors.New("missing output fixture")
@@ -44,21 +52,25 @@ func TestIsolatedGoResolverFailsClosedBeforeControlPublication(t *testing.T) {
 	mod := []byte("module example.com/project\n\ngo 1.26\n")
 	sum := []byte("example.com/existing v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n")
 	for _, test := range []struct {
-		name         string
-		traceError   error
-		record       string
-		commandError bool
-		removeError  bool
-		wantError    bool
+		name               string
+		traceError         error
+		record             string
+		outputFailurePhase string
+		outputErrorAfter   int
+		removeError        bool
+		wantError          bool
 	}{
-		{"complete", nil, "filesystem-workspace-access", false, false, false},
-		{"observer incomplete", errors.New("unavailable"), "", false, false, true},
-		{"unexpected child", nil, "process-exec-unexpected", false, false, true},
-		{"outside filesystem", nil, "filesystem-outside-workspace", false, false, true},
-		{"honeytoken", nil, "honeytoken-access", false, false, true},
-		{"untrusted network", nil, "network-attempt", false, false, true},
-		{"command failure", nil, "", true, false, true},
-		{"cleanup failure", nil, "", false, true, true},
+		{"complete", nil, "filesystem-workspace-access", "", 0, false, false},
+		{"observer incomplete", errors.New("unavailable"), "", "", 0, false, true},
+		{"unexpected child", nil, "process-exec-unexpected", "", 0, false, true},
+		{"outside filesystem", nil, "filesystem-outside-workspace", "", 0, false, true},
+		{"honeytoken", nil, "honeytoken-access", "", 0, false, true},
+		{"untrusted network", nil, "network-attempt", "", 0, false, true},
+		{"toolchain query failure", nil, "", "TOOLCHAIN_QUERY", 0, false, true},
+		{"command failure", nil, "", "COMMAND", 1, false, true},
+		{"selected module failure", nil, "", "SELECTED_MOD", 2, false, true},
+		{"selected checksum failure", nil, "", "SELECTED_SUM", 3, false, true},
+		{"cleanup failure", nil, "", "", 0, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			workspace, cleanup, err := privateGoProjectWorkspace(mod, sum)
@@ -72,8 +84,9 @@ func TestIsolatedGoResolverFailsClosedBeforeControlPublication(t *testing.T) {
 			}
 			defer cleanupEnv()
 			runner := &goResolverTestRunner{recordingRunner: recordingRunner{responses: [][]byte{[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil, nil}}, outputQueue: [][]byte{[]byte("go version go" + PinnedGoRuntime().GoVersion + " linux/amd64\n"), []byte("frozen output"), mod, sum}}
-			if test.commandError {
+			if test.outputFailurePhase != "" {
 				runner.outputError = errors.New("untrusted command diagnostic")
+				runner.outputErrorAfter = test.outputErrorAfter
 			}
 			if test.removeError {
 				runner.errors = []error{nil, nil, nil, nil, nil, errors.New("cleanup denied")}
@@ -93,6 +106,10 @@ func TestIsolatedGoResolverFailsClosedBeforeControlPublication(t *testing.T) {
 			got, err := isolated.RunGo(context.Background(), workspace, env, "mod", "graph")
 			if (err != nil) != test.wantError || (test.wantError && len(got) != 0) {
 				t.Fatalf("output=%q error=%v", got, err)
+			}
+			if test.outputFailurePhase != "" && (!strings.Contains(err.Error(), "phase="+test.outputFailurePhase) ||
+				!strings.Contains(err.Error(), "command_error=COMMAND_ERROR") || strings.Contains(err.Error(), "untrusted command diagnostic")) {
+				t.Fatalf("safe error code missing or raw error leaked: %v", err)
 			}
 			if service.remove != 1 {
 				t.Fatal("network cleanup omitted")
@@ -195,5 +212,131 @@ func TestGoModuleRunnerFailureRetainsOnlyTrustedDiagnostics(t *testing.T) {
 	untrusted := goModuleRunnerFailure("go module download failed", raw)
 	if untrusted.Error() != "go module download failed" || errors.Is(untrusted, raw) {
 		t.Fatal("Host/stub error acquired a trusted diagnostic channel")
+	}
+}
+
+type goResolverAdmissionTestRunner struct {
+	goResolverTestRunner
+	outputReturned atomic.Bool
+	outputCalls    int
+	downloadErr    error
+}
+
+func (*goResolverAdmissionTestRunner) RequiresDirectExecAdmission() {}
+
+func (r *goResolverAdmissionTestRunner) RunOutput(ctx context.Context, out io.Writer, binary string, args ...string) error {
+	r.outputCalls++
+	err := r.goResolverTestRunner.RunOutput(ctx, out, binary, args...)
+	if r.outputCalls == 2 && err == nil {
+		r.outputReturned.Store(true)
+		return r.downloadErr
+	}
+	return err
+}
+
+func TestGoResolverDistinguishesCommandAndAdmissionFailures(t *testing.T) {
+	mod := []byte("module example.com/project\n\ngo 1.26\n")
+	sum := []byte("example.com/existing v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n")
+	selectedMod := []byte("module example.com/project\n\ngo 1.27.0\n")
+	const container = "0123456789abcdef"
+	stream := strings.Repeat("a", 64)
+
+	for _, test := range []struct {
+		name, wantPhase, wantCommand, wantAdmission string
+		failAdmission, failCommand                  bool
+		wantCalls                                   int
+	}{
+		{"after_command", "CLEANUP", "", "", false, false, 4},
+		{"during_confirmation", "COMMAND", "ADMISSION_CONFIRMATION", "", true, false, 2},
+		{"command_and_finalization", "COMMAND", "EXIT_STATUS_37", "ADMISSION_FINALIZATION", true, true, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runner := &goResolverAdmissionTestRunner{
+				goResolverTestRunner: goResolverTestRunner{
+					recordingRunner: recordingRunner{responses: [][]byte{[]byte(container), []byte("172.30.0.0/24"), []byte(container), nil, nil}},
+					outputQueue:     [][]byte{[]byte("go version go" + PinnedGoRuntime().GoVersion + " linux/amd64\n"), []byte("controlled success"), selectedMod, sum},
+				},
+			}
+			if test.failCommand {
+				var exit *exec.ExitError
+				runner.downloadErr = exec.Command("/bin/sh", "-c", "exit 37").Run()
+				if !errors.As(runner.downloadErr, &exit) || exit.ExitCode() != 37 {
+					t.Fatalf("missing native failure fixture: %v", runner.downloadErr)
+				}
+			}
+			var statusFaulted, invalidations atomic.Int32
+			withAdmissionControl(t, func(connection *net.UnixConn, request admissionRequest) {
+				switch request.Op {
+				case "profile":
+					_, _ = connection.Write(profileACK(request))
+				case "arm":
+					_, _ = connection.Write(admissionACK(request, "armed"))
+				case "status":
+					status := "consumed"
+					if test.failAdmission && runner.outputReturned.Load() {
+						statusFaulted.Add(1)
+						status = "fault"
+					}
+					_, _ = connection.Write(admissionACK(request, status))
+				case "complete":
+					_, _ = connection.Write(admissionACK(request, "completed"))
+				case "invalidate":
+					invalidations.Add(1)
+					response, _ := json.Marshal(map[string]string{"op": "ack", "ack_op": "invalidate", "status": "invalidated", "container_id": request.ContainerID, "session_generation": request.Generation})
+					_, _ = connection.Write(response)
+				}
+			})
+			session := registerAdmissionSession(t, container)
+			workspace, closeWorkspace, err := privateGoProjectWorkspace(mod, sum)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeWorkspace()
+			env, closeEnv, err := privateGoResolverEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeEnv()
+
+			trace := &traceReader{errAfter: 1, err: observerFault{reason: "STREAM_FAULT", site: "DROPPED_COUNT", stream: stream},
+				records: []TraceRecord{{Kind: "process-exec-expected", Bytes: 114}}}
+			policy := &recordingResolverPolicyService{}
+			resolver, err := newIsolatedGoModuleRunner(runner, goResolverTestEndpoints{}, &recordingObserver{reader: trace}, availableGoProbe, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output, err := resolver.RunGoProject(context.Background(), workspace, env, "mod", "download", "-json", "all")
+			var failure *isolatedGoResolverFailure
+			if !errors.As(err, &failure) || failure.phase != test.wantPhase || failure.diagnostic.FaultSite != "DROPPED_COUNT" || failure.diagnostic.FaultStream != stream || failure.diagnostic.SessionComplete {
+				t.Fatalf("unexpected failure: %v", err)
+			}
+			for _, field := range []struct{ name, want string }{{" command_error=", test.wantCommand}, {" admission_error=", test.wantAdmission}} {
+				_, tail, found := strings.Cut(err.Error(), field.name)
+				code, _, _ := strings.Cut(tail, " ")
+				if found != (field.want != "") || code != field.want {
+					t.Fatalf("missing or misattributed error code %q: %v", field.name, err)
+				}
+			}
+			if strings.Contains(err.Error(), " admission_reason=OBSERVER_AUTHORITY_AMBIGUOUS") != test.failCommand {
+				t.Fatalf("independent admission cause lost or misattributed: %v", err)
+			}
+			if strings.Contains(err.Error(), "controlled success") || strings.Contains(err.Error(), "exit status 37") {
+				t.Fatalf("private output or command error leaked: %v", err)
+			}
+			currentMod, currentSum, readErr := readGoProjectControlFiles(workspace)
+			if !runner.outputReturned.Load() || runner.outputCalls != test.wantCalls || len(output) != 0 || policy.remove != 1 ||
+				readErr != nil || string(currentMod) != string(mod) || string(currentSum) != string(sum) {
+				t.Fatalf("runner success or fail-closed controls differ: calls=%d output_bytes=%d policy_removals=%d read=%v", runner.outputCalls, len(output), policy.remove, readErr)
+			}
+			wantFaults := int32(0)
+			if test.failAdmission {
+				wantFaults = 1
+			}
+			if statusFaulted.Load() != wantFaults || invalidations.Load() != wantFaults || session.poisoned != test.failAdmission {
+				t.Fatalf("unexpected observer state: faults=%d invalidations=%d poisoned=%t", statusFaulted.Load(), invalidations.Load(), session.poisoned)
+			}
+			t.Logf("docker_download_returned_success=%t admission_faults=%d invalidations=%d output_calls=%d withheld=true policy_removals=%d exposed=%q",
+				!test.failCommand, statusFaulted.Load(), invalidations.Load(), runner.outputCalls, policy.remove, err)
+		})
 	}
 }

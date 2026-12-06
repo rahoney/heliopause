@@ -396,7 +396,12 @@ func (r *PyPIResolver) resolvePyTorchGraphWithUpgrade(ctx context.Context, conta
 	sources := make(map[string]domain.SourceID)
 	seenRequests := make(map[string]bool)
 	upgradeRequirements := make(map[string]bool)
-	upgradeRequests := make(map[string]string)
+	type selection struct {
+		request    string
+		reportFrom int
+		reportTo   int
+	}
+	selections := make(map[string]selection)
 	reports := make([]byte, 0)
 	maxProjects := artifactpypi.ResourcePolicyFromContext(ctx).MaxGraphArtifacts()
 	if maxProjects <= 0 || maxProjects > maxPyTorchReports {
@@ -464,7 +469,7 @@ func (r *PyPIResolver) resolvePyTorchGraphWithUpgrade(ctx context.Context, conta
 			// Only identical same-phase intent reuses its already fresh candidate.
 			// Every incoming edge still contributes its requirement; a changed
 			// constraint or extra context must go through selection again.
-			if candidate, exists := candidates[project]; exists && upgradeRequests[project] == selectedRequest {
+			if candidate, exists := candidates[project]; exists && selections[project].request == selectedRequest {
 				if candidate.Source() != current.profile.Source() || !candidate.SatisfiesBoundedRequirements(requests[project]) {
 					return nil, nil, errors.New("repeated named upgrade request does not satisfy incoming requirements")
 				}
@@ -481,7 +486,18 @@ func (r *PyPIResolver) resolvePyTorchGraphWithUpgrade(ctx context.Context, conta
 		var candidate artifactpypi.Candidate
 		var report []byte
 		if upgrade == nil {
-			candidate, report, err = r.resolvePyTorchCandidate(ctx, containerID, runtime, candidateReference, current.profile, selectedRequest, requestedExtras, remainingReportBytes)
+			previous, selected := selections[project]
+			if selected && !current.primary && previous.request == selectedRequest {
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
+				}
+				// This resolver session already checked the exact same-source
+				// request. Keep the report and edge accounting for this visit.
+				candidate = candidates[project]
+				report = reports[previous.reportFrom:previous.reportTo]
+			} else {
+				candidate, report, err = r.resolvePyTorchCandidate(ctx, containerID, runtime, candidateReference, current.profile, selectedRequest, requestedExtras, remainingReportBytes)
+			}
 		} else {
 			candidate, report, err = r.resolvePyTorchUpgradeCandidate(ctx, containerID, runtime, current.profile, selectedRequest, requestedExtras, current.primary, remainingReportBytes, upgrade)
 		}
@@ -496,10 +512,9 @@ func (r *PyPIResolver) resolvePyTorchGraphWithUpgrade(ctx context.Context, conta
 			return nil, nil, errors.New("PyTorch dependency candidate does not satisfy all requirements")
 		}
 		candidates[project] = candidate.WithPrimary(current.primary)
-		if upgrade != nil {
-			upgradeRequests[project] = selectedRequest
-		}
+		from := len(reports)
 		reports = append(reports, report...)
+		selections[project] = selection{request: selectedRequest, reportFrom: from, reportTo: len(reports)}
 		for _, requirement := range candidate.DependencyRequirements() {
 			dependency, err := artifactpypi.DependencyProject(requirement)
 			if err != nil {

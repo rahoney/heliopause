@@ -162,16 +162,34 @@ func (r *admissionAwareCommandRunner) RunOutput(ctx context.Context, output io.W
 	}
 	prepared, finish, err := prepareDirectExecAdmission(ctx, binary, arguments)
 	if err != nil {
-		return err
+		return directExecOutputAdmissionFailure{error: err, phase: "ADMISSION_ARM"}
 	}
 	commandErr := runner.RunOutput(ctx, output, binary, prepared...)
 	if finish != nil {
+		commandContextErr := ctx.Err()
 		if finishErr := finish(ctx, commandErr == nil); finishErr != nil {
-			return errors.Join(commandErr, finishErr)
+			if commandErr == nil {
+				return directExecOutputAdmissionFailure{error: finishErr, phase: "ADMISSION_CONFIRMATION"}
+			}
+			return directExecOutputAdmissionFailure{
+				error:      errors.Join(commandErr, finishErr),
+				phase:      "ADMISSION_FINALIZATION",
+				commandErr: errors.Join(commandErr, commandContextErr),
+				finishErr:  finishErr,
+			}
 		}
 	}
 	return commandErr
 }
+
+type directExecOutputAdmissionFailure struct {
+	error
+	phase      string
+	commandErr error
+	finishErr  error
+}
+
+func (e directExecOutputAdmissionFailure) Unwrap() error { return e.error }
 
 type observedDirectExecExit struct{ error }
 

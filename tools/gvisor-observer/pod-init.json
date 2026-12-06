@@ -40,7 +40,11 @@
     "sinks": [
       {
         "name": "remote",
-        "config": {"endpoint": "/run/heliopause-observer/gvisor-remote.sock", "retries": 3},
+        "config": {
+          "endpoint": "/run/heliopause-observer/gvisor-remote.sock",
+          "retries": 3,
+          "backoff": "100us"
+        },
         "ignore_setup_error": false
       }
     ]

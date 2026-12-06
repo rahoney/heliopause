@@ -40,16 +40,33 @@ type IsolatedGoModuleRunner struct {
 // wrappers may retain its bounded diagnostics without trusting arbitrary
 // errors from a Host/stub runner or exposing command stderr.
 type isolatedGoResolverFailure struct {
-	cause      error
-	phase      string
-	diagnostic TraceDiagnostic
+	cause          error
+	phase          string
+	commandFailure goResolverOutputFailure
+	diagnostic     TraceDiagnostic
+}
+
+type goResolverOutputFailure struct {
+	reason          string
+	admission       string
+	admissionReason string
 }
 
 func (e *isolatedGoResolverFailure) Error() string {
+	message := "isolated go resolver failed: phase=" + e.phase
 	if e.diagnostic.Reason != "" {
-		return "isolated go resolver failed: phase=" + e.phase + " " + e.diagnostic.String()
+		message += " " + e.diagnostic.String()
 	}
-	return "isolated go resolver failed: phase=" + e.phase
+	if e.commandFailure.reason != "" {
+		message += " command_error=" + e.commandFailure.reason
+	}
+	if e.commandFailure.admission != "" {
+		message += " admission_error=" + e.commandFailure.admission
+	}
+	if e.commandFailure.admissionReason != "" {
+		message += " admission_reason=" + e.commandFailure.admissionReason
+	}
+	return message
 }
 func (e *isolatedGoResolverFailure) Unwrap() error { return e.cause }
 
@@ -153,6 +170,7 @@ func (r *IsolatedGoModuleRunner) runGo(ctx context.Context, workspace string, en
 	var trace TraceReader
 	var selectedMod, selectedSum []byte
 	var firstDiagnostic TraceDiagnostic
+	var commandFailure goResolverOutputFailure
 	phase := "CREATE"
 	defer func() {
 		primaryFailed := resultErr != nil
@@ -195,7 +213,7 @@ func (r *IsolatedGoModuleRunner) runGo(ctx context.Context, workspace string, en
 		}
 		if resultErr != nil {
 			output = nil
-			resultErr = &isolatedGoResolverFailure{cause: resultErr, phase: phase, diagnostic: firstDiagnostic}
+			resultErr = &isolatedGoResolverFailure{cause: resultErr, phase: phase, commandFailure: commandFailure, diagnostic: firstDiagnostic}
 		}
 	}()
 	created, err := r.runner.Output(ctx, "docker", goResolverCreateArguments(network, hosts)...)
@@ -229,8 +247,8 @@ func (r *IsolatedGoModuleRunner) runGo(ctx context.Context, workspace string, en
 		return nil, errors.New("initialize go resolver configuration failed")
 	}
 	phase = "TOOLCHAIN_QUERY"
-	version, err := r.boundedOutput(ctx, containerID, goResolverBinary, "version")
-	if err != nil {
+	version, commandFailure := r.boundedOutput(ctx, containerID, goResolverBinary, "version")
+	if commandFailure.reason != "" {
 		return nil, errors.New("go resolver toolchain query failed")
 	}
 	phase = "TOOLCHAIN_IDENTITY"
@@ -262,18 +280,18 @@ func (r *IsolatedGoModuleRunner) runGo(ctx context.Context, workspace string, en
 	operationCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	phase = "COMMAND"
-	output, err = r.boundedOutput(operationCtx, containerID, append([]string{goResolverBinary, "-C", goResolverGuestProject}, arguments...)...)
-	if err != nil {
+	output, commandFailure = r.boundedOutput(operationCtx, containerID, append([]string{goResolverBinary, "-C", goResolverGuestProject}, arguments...)...)
+	if commandFailure.reason != "" {
 		return nil, errors.New("isolated go resolver command failed")
 	}
 	phase = "SELECTED_MOD"
-	selectedMod, err = r.boundedOutput(ctx, containerID, "/bin/cat", goResolverGuestProject+"/go.mod")
-	if err != nil || artifactgomodule.ValidateProjectMod(selectedMod) != nil {
+	selectedMod, commandFailure = r.boundedOutput(ctx, containerID, "/bin/cat", goResolverGuestProject+"/go.mod")
+	if commandFailure.reason != "" || artifactgomodule.ValidateProjectMod(selectedMod) != nil {
 		return nil, errors.New("go resolver selected module control invalid")
 	}
 	phase = "SELECTED_SUM"
-	selectedSum, err = r.boundedOutput(ctx, containerID, "/bin/cat", goResolverGuestProject+"/go.sum")
-	if err != nil || (arguments[0] == "get" && len(selectedSum) == 0) || validateGoSelectedControls(selectedMod, selectedSum) != nil {
+	selectedSum, commandFailure = r.boundedOutput(ctx, containerID, "/bin/cat", goResolverGuestProject+"/go.sum")
+	if commandFailure.reason != "" || (arguments[0] == "get" && len(selectedSum) == 0) || validateGoSelectedControls(selectedMod, selectedSum) != nil {
 		return nil, errors.New("go resolver selected checksum control invalid")
 	}
 	return output, nil
@@ -292,15 +310,37 @@ func validGoResolverCommand(arguments []string) bool {
 	return strings.Join(arguments, "\x00") == "mod\x00download\x00-json\x00all" || strings.Join(arguments, "\x00") == "mod\x00graph" || strings.Join(arguments, "\x00") == "mod\x00tidy"
 }
 
-func (r *IsolatedGoModuleRunner) boundedOutput(ctx context.Context, containerID string, command ...string) ([]byte, error) {
+// Return only fixed diagnostic codes. The output and native error are private
+// until the resolver command and its observer have both succeeded.
+func (r *IsolatedGoModuleRunner) boundedOutput(ctx context.Context, containerID string, command ...string) ([]byte, goResolverOutputFailure) {
 	writer := &goResolverBoundedOutput{limit: goResolverOutputLimit}
 	runner := r.runner.(interface {
 		RunOutput(context.Context, io.Writer, string, ...string) error
 	})
-	if err := runner.RunOutput(ctx, writer, "docker", boundaryExecArguments(containerID, boundaryLaunchMode, command...)...); err != nil || writer.exceeded {
-		return nil, errors.New("go resolver output incomplete or excessive")
+	err := runner.RunOutput(ctx, writer, "docker", boundaryExecArguments(containerID, boundaryLaunchMode, command...)...)
+	if err == nil && !writer.exceeded {
+		return append([]byte(nil), writer.Bytes()...), goResolverOutputFailure{}
 	}
-	return append([]byte(nil), writer.Bytes()...), nil
+	var failure goResolverOutputFailure
+	var admission directExecOutputAdmissionFailure
+	if errors.As(err, &admission) {
+		if admission.commandErr == nil && !writer.exceeded {
+			return nil, goResolverOutputFailure{reason: admission.phase}
+		}
+		failure.admission = admission.phase
+		if admission.finishErr != nil {
+			failure.admissionReason = pythonCommandErrorReason(admission.finishErr)
+		}
+		err = admission.commandErr
+	} else {
+		err = errors.Join(err, ctx.Err())
+	}
+	if writer.exceeded {
+		failure.reason = "OUTPUT_LIMIT"
+	} else {
+		failure.reason = pythonCommandErrorReason(err)
+	}
+	return nil, failure
 }
 
 type goResolverBoundedOutput struct {

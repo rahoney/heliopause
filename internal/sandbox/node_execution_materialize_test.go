@@ -11,8 +11,46 @@ import (
 	"strings"
 	"testing"
 
+	artifactnpm "github.com/rahoney/heliopause/internal/artifact/npm"
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
+
+func TestNodeMaterializationPreservesProbeCancellation(t *testing.T) {
+	root, input, _ := pnpmPreparationInputFixture(t, nodeImageReference)
+	controls := []domain.ProjectControlFile{
+		pnpmTestControl(t, "package.json", `{"private":true}`, true),
+		pnpmTestControl(t, "package-lock.json", `{"lockfileVersion":3}`, true),
+	}
+	for _, cancelDuringProbe := range []bool{false, true} {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		cause := errors.New("fixture caller cancellation")
+		runner := newEnvironmentBackendState()
+		intake, err := NewDockerArtifactIntroducer(root, runner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend, err := NewBackend(runner, intake, &SharedObserver{}, func(context.Context) (Capability, error) {
+			if cancelDuringProbe {
+				cancel(cause)
+			}
+			return Capability{LimitationCode: "M3_IMAGE_UNAVAILABLE"}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = backend.withMaterializedNodeInputs(ctx, strings.Repeat("a", 64), input.Artifacts(), controls, false, func(context.Context, artifactnpm.PNPMLayoutArchive) error {
+			t.Fatal("preparation failure reached the layout consumer")
+			return nil
+		})
+		if !errors.Is(err, errNodeMaterialization) || errors.Is(err, context.Canceled) != cancelDuringProbe || errors.Is(err, cause) != cancelDuringProbe {
+			t.Fatalf("cancelled during probe=%t, materialization error=%v", cancelDuringProbe, err)
+		}
+		if runner.creates != 0 || len(runner.volumes) != 0 {
+			t.Fatal("preparation failure created Docker resources")
+		}
+	}
+}
 
 type nodeCleanupRunner struct {
 	id, name, owner, image      string

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
@@ -186,13 +187,9 @@ func (e *Executor) validateDaemon(ctx context.Context) error {
 	if err := validateRegisteredRunscPath(registeredPath); err != nil {
 		return errors.New("runsc-trace registration does not use the canonical HAA runtime")
 	}
-	manifestIdentity, manifest, err := verifyLocalGVisorBundle(runtimeidentity.LocalGVisorBundleManifestPath, runtime.GOARCH, "")
+	manifestIdentity, runsc, err := verifyLocalGVisorBundle(runtimeidentity.LocalGVisorBundleManifestPath, runtime.GOARCH, "")
 	if err != nil {
 		return fmt.Errorf("verify registered runsc-trace bundle: %w", err)
-	}
-	runsc, err := verifyExecutable(registeredPath, gVisorBundleMemberSHA512(manifest, "runsc"))
-	if err != nil {
-		return fmt.Errorf("verify registered runsc-trace executable: %w", err)
 	}
 	e.runscManifest = manifestIdentity
 	e.tools["runsc"] = runsc
@@ -468,10 +465,14 @@ func (e *Executor) tool(name string) (identity, error) {
 		return identity{}, errors.New("host tool is not registered")
 	}
 	if name == "runsc" {
-		_, manifest, manifestErr := verifyLocalGVisorBundle(runtimeidentity.LocalGVisorBundleManifestPath, runtime.GOARCH, e.runscManifest.digest)
-		if manifestErr != nil || gVisorBundleMemberSHA512(manifest, "runsc") != tool.digest {
+		_, current, err := verifyLocalGVisorBundle(runtimeidentity.LocalGVisorBundleManifestPath, runtime.GOARCH, e.runscManifest.digest)
+		if err != nil || current.digest != tool.digest {
 			return identity{}, errors.New("local gVisor bundle changed after validation")
 		}
+		if !os.SameFile(tool.info, current.info) {
+			return identity{}, errors.New("host tool identity changed after validation")
+		}
+		return current, nil
 	}
 	var current identity
 	var err error
@@ -560,33 +561,34 @@ func verifyExecutable(path, expectedDigest string) (identity, error) {
 	return identity{path: clean, info: info, digest: digest}, nil
 }
 
-func verifyLocalGVisorBundle(path, goarch, expectedDigest string) (identity, runtimeidentity.LocalGVisorBundleManifest, error) {
+func verifyLocalGVisorBundle(path, goarch, expectedDigest string) (manifestIdentity, runscIdentity identity, err error) {
 	verified, err := verifyExecutable(path, "")
 	if err != nil {
-		return identity{}, runtimeidentity.LocalGVisorBundleManifest{}, err
+		return identity{}, identity{}, err
 	}
 	file, err := os.Open(verified.path)
 	if err != nil {
-		return identity{}, runtimeidentity.LocalGVisorBundleManifest{}, errors.New("open local gVisor bundle manifest")
+		return identity{}, identity{}, errors.New("open local gVisor bundle manifest")
 	}
 	body, readErr := io.ReadAll(io.LimitReader(file, runtimeidentity.LocalGVisorBundleManifestSize+1))
 	closeErr := file.Close()
 	if readErr != nil || closeErr != nil || len(body) > runtimeidentity.LocalGVisorBundleManifestSize {
-		return identity{}, runtimeidentity.LocalGVisorBundleManifest{}, errors.New("read bounded local gVisor bundle manifest")
+		return identity{}, identity{}, errors.New("read bounded local gVisor bundle manifest")
 	}
 	current, err := os.Lstat(verified.path)
 	if err != nil || !os.SameFile(verified.info, current) {
-		return identity{}, runtimeidentity.LocalGVisorBundleManifest{}, errors.New("local gVisor bundle manifest changed while reading")
+		return identity{}, identity{}, errors.New("local gVisor bundle manifest changed while reading")
 	}
 	manifestDigest, manifest, err := validateLocalGVisorBundleManifestBody(body, goarch, expectedDigest)
 	if err != nil {
-		return identity{}, runtimeidentity.LocalGVisorBundleManifest{}, err
+		return identity{}, identity{}, err
 	}
-	if err := verifyExactGVisorBundle(runtimeidentity.LocalGVisorBundleRoot, manifest); err != nil {
-		return identity{}, runtimeidentity.LocalGVisorBundleManifest{}, err
+	runsc, err := verifyExactGVisorBundle(runtimeidentity.LocalGVisorBundleRoot, manifest)
+	if err != nil {
+		return identity{}, identity{}, err
 	}
 	verified.digest = manifestDigest
-	return verified, manifest, nil
+	return verified, runsc, nil
 }
 
 func validateLocalGVisorBundleManifestBody(body []byte, goarch, expectedDigest string) (string, runtimeidentity.LocalGVisorBundleManifest, error) {
@@ -602,28 +604,19 @@ func validateLocalGVisorBundleManifestBody(body []byte, goarch, expectedDigest s
 	return digest, manifest, nil
 }
 
-func gVisorBundleMemberSHA512(manifest runtimeidentity.LocalGVisorBundleManifest, relativePath string) string {
-	for _, member := range manifest.Members {
-		if member.Path == relativePath {
-			return member.SHA512
-		}
-	}
-	return ""
-}
-
-func verifyExactGVisorBundle(root string, manifest runtimeidentity.LocalGVisorBundleManifest) error {
+func verifyExactGVisorBundle(root string, manifest runtimeidentity.LocalGVisorBundleManifest) (identity, error) {
 	if root != runtimeidentity.LocalGVisorBundleRoot || verifyNoSymlinkPath(root, false) != nil {
-		return errors.New("local gVisor bundle root is unavailable")
+		return identity{}, errors.New("local gVisor bundle root is unavailable")
 	}
 	rootInfo, err := os.Lstat(root)
 	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&0o022 != 0 || verifyTrustedOwner(rootInfo) != nil || verifyTrustedParents(filepath.Dir(root)) != nil {
-		return errors.New("local gVisor bundle root is untrusted")
+		return identity{}, errors.New("local gVisor bundle root is untrusted")
 	}
 	expected := map[string]runtimeidentity.GVisorBundleMember{}
 	for _, member := range manifest.Members {
 		expected[member.Path] = member
 	}
-	seen := map[string]bool{}
+	seen := map[string]os.FileInfo{}
 	err = filepath.WalkDir(root, func(candidate string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -645,23 +638,52 @@ func verifyExactGVisorBundle(root string, manifest runtimeidentity.LocalGVisorBu
 			return nil
 		}
 		member, ok := expected[filepath.ToSlash(relative)]
-		if !ok || seen[member.Path] {
+		if !ok || seen[member.Path] != nil {
 			return errors.New("local gVisor bundle contains an unexpected file")
 		}
 		info, err := entry.Info()
 		if err != nil || !info.Mode().IsRegular() || info.Size() != member.Size {
 			return errors.New("local gVisor bundle member metadata mismatch")
 		}
-		if _, err := verifyExecutable(candidate, member.SHA512); err != nil {
-			return errors.New("local gVisor bundle member identity mismatch")
-		}
-		seen[member.Path] = true
+		seen[member.Path] = info
 		return nil
 	})
 	if err != nil || len(seen) != len(expected) {
-		return errors.New("local gVisor bundle is incomplete or invalid")
+		return identity{}, errors.New("local gVisor bundle is incomplete or invalid")
 	}
-	return nil
+
+	// The parsed manifest fixes the six members. Hash them independently on
+	// every verification, then confirm that each protected path still names
+	// the same file before returning the runsc identity from this verification.
+	var checks sync.WaitGroup
+	verified := make([]identity, len(manifest.Members))
+	for index, member := range manifest.Members {
+		checks.Go(func() {
+			result, err := verifyExecutable(filepath.Join(root, member.Path), member.SHA512)
+			if err == nil && result.info.Size() == member.Size && os.SameFile(seen[member.Path], result.info) {
+				verified[index] = result
+			}
+		})
+	}
+	checks.Wait()
+	var runsc identity
+	for _, result := range verified {
+		if result.info == nil {
+			return identity{}, errors.New("local gVisor bundle member identity mismatch")
+		}
+		current, err := verifyExecutable(result.path, "")
+		if err != nil || !os.SameFile(result.info, current.info) || result.info.Mode() != current.info.Mode() ||
+			result.info.Size() != current.info.Size() || !result.info.ModTime().Equal(current.info.ModTime()) {
+			return identity{}, errors.New("local gVisor bundle member changed while verifying")
+		}
+		if result.path == runtimeidentity.LocalRunscPath {
+			runsc = result
+		}
+	}
+	if runsc.info == nil {
+		return identity{}, errors.New("local gVisor bundle lacks the registered executable")
+	}
+	return runsc, nil
 }
 
 func verifyLocalSocket(endpoint string) (string, error) {

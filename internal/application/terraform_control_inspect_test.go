@@ -22,7 +22,7 @@ func TestTerraformSelectedControlGatesProjectApproval(t *testing.T) {
 				name, failure = "second", "block"
 			}
 			_, pipeline, provider := terraformUpgradeWorkflowFixture(t, "", name, failure)
-			store, err := local.NewStore(filepath.Join(t.TempDir(), "evidence"))
+			store, err := local.NewStore(filepath.Join(canonicalRoot(t), "evidence"))
 			if err != nil {
 				t.Fatal(err)
 			}
