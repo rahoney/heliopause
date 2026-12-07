@@ -3,6 +3,7 @@ use ast_grep_core::{AstGrep, Node, Pattern};
 use ast_grep_language::SupportLang;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{self, Read, Write};
@@ -185,7 +186,14 @@ fn analyze_text(text: &str, language: SupportLang, rules: &[Rule], row: &mut Res
         row.status = Status::ParserUnavailable as u8;
         return;
     };
-    let Ok(document) = StrDoc::try_new(text, language) else {
+    // Go accepts an implicit semicolon at EOF. The pinned grammar needs a
+    // final newline to recognize it after some declarations.
+    let parser_text = if language == SupportLang::Go && !text.ends_with('\n') {
+        Cow::Owned(format!("{text}\n"))
+    } else {
+        Cow::Borrowed(text)
+    };
+    let Ok(document) = StrDoc::try_new(parser_text.as_ref(), language) else {
         row.status = Status::ParserUnavailable as u8;
         return;
     };
@@ -208,6 +216,11 @@ fn analyze_text(text: &str, language: SupportLang, rules: &[Rule], row: &mut Res
             bytes: matched.range(),
         })
         .collect();
+    if row.findings.iter().any(|finding| finding.bytes.end > text.len()) {
+        row.findings.clear();
+        row.status = Status::ParseIncomplete as u8;
+        return;
+    }
     row.status = if matches.next().is_some() {
         Status::OutputIncomplete as u8
     } else {
@@ -541,6 +554,18 @@ mod tests {
                 b"package fixture\nvar cmd = exec.Command(\"sh\", \"-c\", \"fixed\")\n",
                 Status::Complete,
                 false,
+            ),
+            (
+                "generated-without-final-newline.go",
+                b"package fixture\nconst (\n    description = \"example\"\n)",
+                Status::Complete,
+                false,
+            ),
+            (
+                "matching-without-final-newline.go",
+                b"package fixture\nvar cmd = exec.Command(\"sh\", \"-c\", os.Getenv(\"FIXTURE\"))",
+                Status::Complete,
+                true,
             ),
             (
                 "broken.go",

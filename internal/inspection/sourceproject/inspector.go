@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	maxMembers = 10_000
-	maxBytes   = 200 << 20
-	maxFile    = 20 << 20
+	// Bound the work given to each protected scanner process. The project
+	// inspection retains every selected member across batches.
+	maxBatchMembers = 2_048
+	maxBatchBytes   = 32 << 20
+	maxFile         = 20 << 20
 )
 
 // Profile identifies a single UTF-8 language in the protected worker and its
@@ -158,7 +160,7 @@ func (i *Inspector) inspectArtifact(ctx context.Context, a domain.AcquiredArtifa
 			entry.markIncomplete(i.config.LimitationPrefix + "_INPUT_LIMIT")
 			return nil
 		}
-		if len(batch.members) == maxMembers || batch.size+len(body) > maxBytes {
+		if len(batch.members) == maxBatchMembers || batch.size+len(body) > maxBatchBytes {
 			batch.flush()
 		}
 		batch.members = append(batch.members, memberScan{entry, path, body})
