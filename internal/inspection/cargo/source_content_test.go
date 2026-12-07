@@ -58,6 +58,9 @@ func TestCargoProjectSourceUsesVerifiedMembersAndBindsReports(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
 			inspector, err := base.WithSourceContent(func(_ context.Context, r io.Reader) ([]byte, error) {
+				if _, ok := r.(io.ReadCloser); !ok {
+					t.Fatalf("protected source scanner requires closeable input, got %T", r)
+				}
 				calls++
 				var request struct{ Schema, Run string }
 				readSourceFrame(t, r, &request)

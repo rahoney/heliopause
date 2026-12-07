@@ -41,6 +41,9 @@ func TestGoProjectSourceInspectionBindsReportsToExactModules(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			calls := 0
 			configured, err := base.WithSourceContent(func(_ context.Context, r io.Reader) ([]byte, error) {
+				if _, ok := r.(io.ReadCloser); !ok {
+					t.Fatalf("protected source scanner requires closeable input, got %T", r)
+				}
 				calls++
 				if mode == "unconsumed" {
 					return []byte("{}"), nil

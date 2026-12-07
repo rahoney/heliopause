@@ -55,6 +55,9 @@ func TestConfigurationInspectionBindsNativeAndJSONResults(t *testing.T) {
 				t.Fatal(err)
 			}
 			i, err := NewConfigurationInspector(func(_ context.Context, input io.Reader) ([]byte, error) {
+				if _, ok := input.(io.ReadCloser); !ok {
+					t.Fatalf("protected source scanner requires closeable input, got %T", input)
+				}
 				if test.response == "unconsumed" {
 					return []byte("{}"), nil
 				}

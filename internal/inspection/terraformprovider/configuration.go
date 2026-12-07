@@ -123,7 +123,7 @@ func (i *ConfigurationInspector) scanNative(ctx context.Context, run, subject st
 		request.Write(member.Body)
 	}
 	request.Write([]byte{0, 0, 0, 0})
-	output, err := i.scan(ctx, &request)
+	output, err := i.scan(ctx, io.NopCloser(&request))
 	if err != nil || request.Len() != 0 {
 		return sourcewire.Report{}, errors.New("protected terraform configuration inspection did not finish")
 	}
