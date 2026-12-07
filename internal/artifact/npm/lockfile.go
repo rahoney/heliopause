@@ -156,6 +156,12 @@ func hasUnsupportedPackageFields(item packageLockPackage) bool {
 		item.Link || item.InBundle || item.Optional || item.Dev || item.DevOptional
 }
 
+// IsLockPackagePath reports whether value has the form of an npm lockfile package path.
+func IsLockPackagePath(value string) bool {
+	_, valid := packageNameFromLockPath(value)
+	return valid
+}
+
 func packageNameFromLockPath(value string) (string, bool) {
 	if value == "" || path.Clean(value) != value || strings.HasPrefix(value, "/") || strings.HasPrefix(value, "../") {
 		return "", false
