@@ -218,7 +218,7 @@ func (b *batchScan) scanMembers() string {
 		parts = append(parts, &frame, bytes.NewReader(member.body))
 	}
 	end := bytes.NewReader([]byte{0, 0, 0, 0})
-	body, err := b.inspector.scan(b.ctx, io.MultiReader(append(parts, end)...))
+	body, err := b.inspector.scan(b.ctx, io.NopCloser(io.MultiReader(append(parts, end)...)))
 	if err != nil || end.Len() != 0 || b.ctx.Err() != nil {
 		return b.inspector.config.LimitationPrefix + "_EXECUTION_INCOMPLETE"
 	}

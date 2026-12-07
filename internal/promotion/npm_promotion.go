@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 
+	artifactnpm "github.com/rahoney/heliopause/internal/artifact/npm"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
@@ -483,20 +485,30 @@ func verifyDigestFile(path, expected string) error {
 
 func installedPackagePaths(nodeModules, project string) (map[string]bool, error) {
 	result := map[string]bool{}
-	err := filepath.WalkDir(nodeModules, func(path string, entry os.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(nodeModules, func(directory string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return errors.New("npm Promotion output contains a symbolic link")
 		}
-		if !entry.IsDir() || path == nodeModules {
+		if !entry.IsDir() || directory == nodeModules {
 			return nil
 		}
-		if _, err := os.Lstat(filepath.Join(path, "package.json")); err == nil {
-			relative, err := filepath.Rel(project, path)
+		if _, err := os.Lstat(filepath.Join(directory, "package.json")); err == nil {
+			relative, err := filepath.Rel(project, directory)
 			if err != nil || strings.HasPrefix(relative, "..") {
 				return errors.New("npm Promotion package escapes target")
+			}
+			relative = filepath.ToSlash(relative)
+			if !artifactnpm.IsLockPackagePath(relative) {
+				// A package can ship additional manifests in its own contents.
+				// Keep reporting unexpected manifests in dependency directories.
+				for parent := relative; parent != "." && path.Base(parent) != "node_modules"; parent = path.Dir(parent) {
+					if result[parent] {
+						return nil
+					}
+				}
 			}
 			result[relative] = true
 		}

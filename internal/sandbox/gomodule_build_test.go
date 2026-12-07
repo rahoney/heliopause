@@ -53,7 +53,11 @@ func TestGoBuildSelectedPackageCoveragePrecedesOutput(t *testing.T) {
 			if (err != nil) != test.wantError || len(runner.calls) != test.wantCalls {
 				t.Fatalf("selected package coverage: calls=%d error=%v", len(runner.calls), err)
 			}
-			commands := [][]string{goBuildValidationArguments("./..."), goBuildRoleArguments("./..."), goBuildCompilerArguments("./...")}
+			commands := [][]string{
+				{"build", "-mod=readonly", "-p=1", "-o", "/dev/null", "./..."},
+				goBuildRoleArguments("./..."),
+				{"build", "-mod=readonly", "-p=1", "-o", goBuildGuestOutput + "/", "./..."},
+			}
 			for i, call := range runner.calls {
 				want := boundaryExecArguments(runtime.id, boundaryELFHandoffMode, append([]string{goResolverBinary, "-C", goBuildGuestProject}, commands[i]...)...)
 				if !reflect.DeepEqual(call, want) {

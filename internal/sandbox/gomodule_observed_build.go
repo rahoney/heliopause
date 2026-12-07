@@ -144,7 +144,7 @@ func goBuildRecipeTopology(readOnly bool) []observerMountExpectation {
 }
 
 func goBuildCompilerArguments(selector string) []string {
-	arguments := []string{"build", "-mod=readonly", "-o", goBuildGuestOutput + "/"}
+	arguments := []string{"build", "-mod=readonly", "-p=1", "-o", goBuildGuestOutput + "/"}
 	if selector != "" {
 		arguments = append(arguments, selector)
 	}
@@ -154,8 +154,9 @@ func goBuildCompilerArguments(selector string) []string {
 // The pinned Go directory -o mode builds only main packages. Its official
 // null-output mode compiles every selected package without writing into the
 // read-only project. No command failure is converted into successful absence.
+// Both compile commands serialize packages to fit the single-CPU sandbox.
 func goBuildValidationArguments(selector string) []string {
-	arguments := []string{"build", "-mod=readonly", "-o", "/dev/null"}
+	arguments := []string{"build", "-mod=readonly", "-p=1", "-o", "/dev/null"}
 	if selector != "" {
 		arguments = append(arguments, selector)
 	}

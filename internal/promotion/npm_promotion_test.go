@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,7 @@ func TestNPMPromotionUsesPinnedOfflineRuntimeAndPublishesExactSet(t *testing.T) 
 	bundle, staged := stagedPromotionFixture(t, root)
 	target := filepath.Join(root, "published")
 	contextValue := installContextFor(t, target)
-	runner := &fixturePromotionRunner{bundle: bundle}
+	runner := &fixturePromotionRunner{bundle: bundle, packageMetadata: true}
 	adapter, err := newNPMPromotion(filepath.Join(root, "staging"), runner, "linux", "amd64")
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +46,51 @@ func TestNPMPromotionUsesPinnedOfflineRuntimeAndPublishesExactSet(t *testing.T) 
 	}
 	if strings.Contains(string(lock), "registry.npmjs.org") || !strings.Contains(string(lock), "file:.heliopause/artifacts/") {
 		t.Fatalf("generated lock contains non-local source: %s", lock)
+	}
+	for _, node := range bundle.Set().Inspected().Graph().Nodes() {
+		path := filepath.Join(target, filepath.FromSlash(node.RecordPath()), "modules", "package.json")
+		body, err := os.ReadFile(path)
+		if err != nil || string(body) != `{"type":"module"}` {
+			t.Fatalf("published internal package metadata = %q, %v", body, err)
+		}
+	}
+}
+
+func TestNPMInstalledPackagePathsIncludesNestedDependenciesAndRejectsSymlinks(t *testing.T) {
+	t.Parallel()
+	project := t.TempDir()
+	nodeModules := filepath.Join(project, "node_modules")
+	want := map[string]bool{
+		"node_modules/@scope/main":                        true,
+		"node_modules/@scope/main/node_modules/child":     true,
+		"node_modules/@scope/main/lib/node_modules/extra": true,
+		"node_modules/foreign-dir/lib":                    true,
+	}
+	for packagePath := range want {
+		directory := filepath.Join(project, filepath.FromSlash(packagePath))
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, "package.json"), []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	metadata := filepath.Join(nodeModules, "@scope", "main", "modules")
+	if err := os.Mkdir(metadata, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(metadata, "package.json"), []byte(`{"type":"module"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := installedPackagePaths(nodeModules, project)
+	if err != nil || !maps.Equal(got, want) {
+		t.Fatalf("installedPackagePaths() = %v, %v; want %v", got, err, want)
+	}
+	if err := os.Symlink("package.json", filepath.Join(metadata, "alias.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installedPackagePaths(nodeModules, project); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("symlink in package contents returned %v", err)
 	}
 }
 
@@ -125,12 +171,13 @@ func TestPromotionImageMatchesRuntimeLock(t *testing.T) {
 }
 
 type fixturePromotionRunner struct {
-	bundle      domain.VerifiedBundle
-	arguments   []string
-	calls       int
-	err         error
-	mutateLock  bool
-	racedTarget string
+	bundle          domain.VerifiedBundle
+	arguments       []string
+	calls           int
+	err             error
+	mutateLock      bool
+	racedTarget     string
+	packageMetadata bool
 }
 
 func TestNPMPromotionProjectPreparesFreshVerifiedControls(t *testing.T) {
@@ -187,6 +234,15 @@ func (r *fixturePromotionRunner) Run(_ context.Context, project string, argument
 		body, _ := json.Marshal(map[string]string{"name": node.Artifact().Identity().Name(), "version": node.Artifact().Identity().Version()})
 		if err := os.WriteFile(filepath.Join(directory, "package.json"), body, 0o600); err != nil {
 			return err
+		}
+		if r.packageMetadata {
+			modules := filepath.Join(directory, "modules")
+			if err := os.Mkdir(modules, 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(modules, "package.json"), []byte(`{"type":"module"}`), 0o600); err != nil {
+				return err
+			}
 		}
 	}
 	if r.racedTarget != "" {

@@ -347,7 +347,14 @@ func publicNPMUpdateFixture(t *testing.T) (string, domain.InstallContext, domain
 
 func TestNPMUpdateAdoptsOnlyExplicitNativeStateAndRetainsPublicControls(t *testing.T) {
 	root, install, bundle, staged, resolution := publicNPMUpdateFixture(t)
-	runner := &npmUpdateRunnerFixture{base: fixturePromotionRunner{bundle: bundle}}
+	modules := filepath.Join(install.Target().String(), "node_modules", "haa-promotion-fixture", "modules")
+	if err := os.Mkdir(modules, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modules, "package.json"), []byte(`{"type":"module"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &npmUpdateRunnerFixture{base: fixturePromotionRunner{bundle: bundle, packageMetadata: true}}
 	p, _ := newNPMPromotion(filepath.Join(root, "staging"), runner, "linux", "amd64")
 	resolver := &npmUpdateResolverFixture{resolution: resolution}
 	preparation, _ := NewNPMUpdatePreparation(p, resolver)
@@ -464,7 +471,7 @@ func TestNPMUpdateStopsOnConcurrentOriginalDriftCancellationAndStagedSwap(t *tes
 }
 
 func TestNPMUpdateRejectsForeignNamespaceAndUnsupportedOriginalsBeforeSelection(t *testing.T) {
-	for _, mode := range []string{"foreign-file", "foreign-package", "foreign-metadata", "legacy", "selector-version", "wrong-package", "oversize"} {
+	for _, mode := range []string{"foreign-file", "foreign-package", "foreign-nested-package", "foreign-metadata", "legacy", "selector-version", "wrong-package", "oversize"} {
 		t.Run(mode, func(t *testing.T) {
 			root, install, bundle, _, resolution := publicNPMUpdateFixture(t)
 			project := install.Target().String()
@@ -474,9 +481,13 @@ func TestNPMUpdateRejectsForeignNamespaceAndUnsupportedOriginalsBeforeSelection(
 				if err := os.WriteFile(filepath.Join(project, "node_modules/user-note"), []byte("do not delete"), 0o600); err != nil {
 					t.Fatal(err)
 				}
-			case "foreign-package":
-				directory := filepath.Join(project, "node_modules/foreign")
-				if err := os.Mkdir(directory, 0o700); err != nil {
+			case "foreign-package", "foreign-nested-package":
+				parent := filepath.Join(project, "node_modules")
+				if mode == "foreign-nested-package" {
+					parent = filepath.Join(parent, "haa-promotion-fixture", "modules", "node_modules")
+				}
+				directory := filepath.Join(parent, "foreign")
+				if err := os.MkdirAll(directory, 0o700); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(filepath.Join(directory, "package.json"), []byte(`{"name":"foreign","version":"1.0.0"}`), 0o600); err != nil {
