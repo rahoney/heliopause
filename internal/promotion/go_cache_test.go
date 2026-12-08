@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,6 +22,30 @@ import (
 	"github.com/rahoney/heliopause/internal/core/domain"
 	evidencelocal "github.com/rahoney/heliopause/internal/evidence/local"
 )
+
+func TestGoCacheSyncBatchClosesEveryFileOnError(t *testing.T) {
+	root := t.TempDir()
+	files := make([]*os.File, 0, goCacheFileSyncBatch)
+	for range goCacheFileSyncBatch {
+		file, err := os.CreateTemp(root, "module-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		files = append(files, file)
+	}
+	if err := files[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncFileBatch(files); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("sync batch lost its first file error: %v", err)
+	}
+	for _, file := range files[1:] {
+		if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("sync batch returned with an open file: %v", err)
+		}
+	}
+}
 
 func TestGoCacheStagesApprovedSubjectAndRechecksWholeTree(t *testing.T) {
 	for _, test := range []string{"normal", "intake-tamper", "extracted-tamper", "zip-tamper", "receipt-tamper", "extra-file", "extra-directory", "symlink", "foreign-approval"} {

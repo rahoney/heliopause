@@ -294,7 +294,7 @@ func (b *ObservedGoBuilder) observe(ctx context.Context, snapshot domain.Project
 	if err := operation.remove(preparation); err != nil {
 		return result, output, err
 	}
-	if err := operation.verify(ctx, build); err != nil {
+	if err := operation.verify(ctx, build, true); err != nil {
 		return result, output, err
 	}
 	operation.phase = "CONFIG"
@@ -316,7 +316,10 @@ func (b *ObservedGoBuilder) observe(ctx context.Context, snapshot domain.Project
 		return result, output, err
 	}
 	operation.phase = "POST_BUILD"
-	if err := operation.verify(ctx, build); err != nil {
+	// The capturing path rehashes the same read-only input after capturing
+	// output. Check the runtime before reading the graph or output, and do
+	// the full post-build rehash here for observation without capture.
+	if err := operation.verify(ctx, build, capture == nil); err != nil {
 		return result, output, err
 	}
 	if err := operation.checkGraph(ctx, build, snapshot); err != nil {
@@ -329,7 +332,7 @@ func (b *ObservedGoBuilder) observe(ctx context.Context, snapshot domain.Project
 			return result, output, err
 		}
 		operation.phase = "POST_CAPTURE_INPUT"
-		if err := operation.verify(ctx, build); err != nil {
+		if err := operation.verify(ctx, build, true); err != nil {
 			return result, output, err
 		}
 	}
@@ -398,7 +401,7 @@ func (o *goBuildOperation) start(ctx context.Context, readOnly bool) (*goBuildRu
 	return runtime, nil
 }
 
-func (o *goBuildOperation) verify(ctx context.Context, build *goBuildRuntime) error {
+func (o *goBuildOperation) verify(ctx context.Context, build *goBuildRuntime, rehashInputs bool) error {
 	if build == nil || verifyObservationRuntimeAlive(ctx, o.builder.runner, build.id) != nil {
 		return errors.New("go build readonly runtime is unavailable")
 	}
@@ -410,7 +413,10 @@ func (o *goBuildOperation) verify(ctx context.Context, build *goBuildRuntime) er
 			return err
 		}
 	}
-	return verifyGoBuildMaterialization(ctx, o.builder.runner, build.id, o.inputs.manifest)
+	if rehashInputs {
+		return verifyGoBuildMaterialization(ctx, o.builder.runner, build.id, o.inputs.manifest)
+	}
+	return nil
 }
 
 func (o *goBuildOperation) remove(runtime *goBuildRuntime) error {
