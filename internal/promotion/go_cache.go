@@ -22,6 +22,7 @@ import (
 const (
 	maxGoProjectCacheBytes int64 = 512 << 20
 	maxGoProjectCacheFiles       = 20000
+	goCacheFileSyncBatch         = 4
 	goCacheReceipt               = "receipt.json"
 )
 
@@ -211,7 +212,7 @@ func (c *GoVerifiedCache) StageProject(ctx context.Context, set domain.ProjectVe
 	if err := sealGoCacheTree(moduleRoot); err != nil {
 		return staged, err
 	}
-	if err := syncTree(temporary); err != nil {
+	if err := syncTreeWithFileBatch(temporary, goCacheFileSyncBatch); err != nil {
 		return staged, err
 	}
 	if err := renameNoReplace(temporary, final); err != nil {

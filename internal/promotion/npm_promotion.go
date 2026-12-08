@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	artifactnpm "github.com/rahoney/heliopause/internal/artifact/npm"
 	"github.com/rahoney/heliopause/internal/core/domain"
@@ -529,7 +530,14 @@ func trustedExistingDirectory(path string) error {
 }
 
 func syncTree(root string) error {
-	directories := []string{}
+	return syncTreeWithFileBatch(root, 1)
+}
+
+// Sync every file before its containing directories. Independent files can
+// share a bounded batch in a private tree whose owner has finished writing.
+func syncTreeWithFileBatch(root string, batchSize int) error {
+	var directories []string
+	batch := make([]*os.File, 0, batchSize)
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -549,14 +557,21 @@ func syncTree(root string) error {
 		if err != nil {
 			return err
 		}
-		err = file.Sync()
-		closeErr := file.Close()
-		if err != nil {
-			return err
+		batch = append(batch, file)
+		if len(batch) < batchSize {
+			return nil
 		}
-		return closeErr
+		err = syncFileBatch(batch)
+		batch = batch[:0]
+		return err
 	})
 	if err != nil {
+		for _, file := range batch {
+			_ = file.Close()
+		}
+		return err
+	}
+	if err := syncFileBatch(batch); err != nil {
 		return err
 	}
 	sort.Slice(directories, func(i, j int) bool { return len(directories[i]) > len(directories[j]) })
@@ -566,6 +581,38 @@ func syncTree(root string) error {
 		}
 	}
 	return nil
+}
+
+func syncFileBatch(files []*os.File) error {
+	if len(files) == 0 {
+		return nil
+	}
+	if len(files) == 1 {
+		return syncTreeFile(files[0])
+	}
+	var workers sync.WaitGroup
+	failures := make([]error, len(files))
+	for i, file := range files {
+		workers.Go(func() {
+			failures[i] = syncTreeFile(file)
+		})
+	}
+	workers.Wait()
+	for _, err := range failures {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncTreeFile(file *os.File) error {
+	err := file.Sync()
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }
 
 func equalBytes(first, second []byte) bool {
