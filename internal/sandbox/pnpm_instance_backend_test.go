@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	artifactnpm "github.com/rahoney/heliopause/internal/artifact/npm"
 	"github.com/rahoney/heliopause/internal/core/domain"
@@ -251,6 +254,7 @@ func (r *pnpmInstanceRunner) RunOutput(ctx context.Context, output io.Writer, bi
 }
 
 type pnpmInstanceObserver struct {
+	anchorDelay time.Duration
 	*environmentBackendModel
 	reader TraceReader
 	err    error
@@ -260,7 +264,12 @@ type pnpmInstanceObserver struct {
 func (o *pnpmInstanceObserver) Start(context.Context, string) (TraceReader, error) {
 	return nil, errors.New("ordinary profile must not be used")
 }
-func (o *pnpmInstanceObserver) AwaitMountAnchors(context.Context, string) error { return nil }
+func (o *pnpmInstanceObserver) AwaitMountAnchors(ctx context.Context, _ string) error {
+	delay := o.anchorDelay
+	o.anchorDelay = 0
+	time.Sleep(delay)
+	return ctx.Err()
+}
 
 func (o *pnpmInstanceObserver) startNPMInstanceEnvironmentProfile(ctx context.Context, id string, _ nativeRuntimeToolKind, _ bool, reader bool, budget *observationTraceLedger, supplies ...*responderSupply) (TraceReader, error) {
 	o.ids = append(o.ids, id)
@@ -432,6 +441,36 @@ func TestPNPMInstanceRetainsFirstFailureAndPartialSuspiciousFacts(t *testing.T) 
 					t.Fatal("cleanup overwrote primary code", code)
 				}
 			}
+		})
+	}
+}
+
+func TestPNPMInstanceAccountsWhileWaitingForMounts(t *testing.T) {
+	layout, subject, key := pnpmInstanceFixture(t)
+	exit37 := exec.Command("/bin/sh", "-c", "exit 37").Run()
+	var exit *exec.ExitError
+	if !errors.As(exit37, &exit) || exit.ExitCode() != 37 {
+		t.Fatalf("invalid exit fixture: %v", exit37)
+	}
+	for _, tc := range []struct {
+		name       string
+		commandErr error
+		executions int
+		status     domain.SandboxStatus
+	}{
+		{"success", nil, 2, domain.SandboxCompleted},
+		{"exit37", exit37, 1, domain.SandboxIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &pnpmInstanceRunner{t: t, runErr: tc.commandErr}
+				// Only the first registered runtime waits for eight seconds.
+				b := pnpmInstanceBackend(t, r, &pnpmInstanceObserver{anchorDelay: 8 * time.Second})
+				result, err := b.ExecutePNPMInstance(context.Background(), layout, subject, key)
+				if !errors.Is(err, tc.commandErr) || result.Status() != tc.status || r.executions != tc.executions {
+					t.Fatalf("registered runtime lost accounting during readiness: executions=%d, %v", r.executions, err)
+				}
+			})
 		})
 	}
 }

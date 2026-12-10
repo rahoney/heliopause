@@ -368,11 +368,7 @@ func (n *environmentInspection) completeEnvironment(ctx context.Context, profile
 	return "", nil
 }
 
-func (n *environmentInspection) start(ctx context.Context, session domain.SandboxSessionID, profile inspectionEnvironmentProfile, readOnly bool) (runtime *pythonPhaseRuntime, resultErr error) {
-	if err := n.watch.beginTransition(ctx); err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, n.watch.endTransition(context.Background())) }()
+func (n *environmentInspection) start(ctx context.Context, session domain.SandboxSessionID, profile inspectionEnvironmentProfile, readOnly bool) (*pythonPhaseRuntime, error) {
 	args, err := environmentContainerArguments(session, profile, n.volume, readOnly)
 	if n.work.name != "" && err == nil {
 		args, err = n.elfContainerArguments(session, profile, readOnly)
@@ -427,7 +423,7 @@ func (n *environmentInspection) start(ctx context.Context, session domain.Sandbo
 		n.uncertain = true
 		return nil, errors.Join(errEnvironmentState, err)
 	}
-	runtime = &pythonPhaseRuntime{id: id, phase: phase}
+	runtime := &pythonPhaseRuntime{id: id, phase: phase}
 	n.mu.Lock()
 	n.runtimes[id] = runtime
 	n.mu.Unlock()
@@ -467,19 +463,25 @@ func (n *environmentInspection) start(ctx context.Context, session domain.Sandbo
 	if err != nil {
 		return nil, err
 	}
-	if activeResponder {
-		runtime.responder, err = startResponderInit(ctx, n.backend.runner, id)
-	} else {
-		err = discardCommand(ctx, n.backend.runner, "docker", "start", id)
-	}
+	err = n.watch.duringRegistration(ctx, func() error {
+		if activeResponder {
+			runtime.responder, err = startResponderInit(ctx, n.backend.runner, id)
+		} else {
+			err = discardCommand(ctx, n.backend.runner, "docker", "start", id)
+		}
+		if err != nil {
+			return err
+		}
+		lease, err := n.backend.resources.Register(ctx, n.owner.String(), id, string(phase))
+		if err != nil || lease.CgroupParent != n.lease.CgroupParent || lease.CPU != n.lease.CPU {
+			return errors.Join(errEnvironmentState, err)
+		}
+		runtime.registered = true
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	lease, err := n.backend.resources.Register(ctx, n.owner.String(), id, string(phase))
-	if err != nil || lease.CgroupParent != n.lease.CgroupParent || lease.CPU != n.lease.CPU {
-		return nil, errors.Join(errEnvironmentState, err)
-	}
-	runtime.registered = true
 	if err := awaitBoundaryHelper(ctx, n.backend.runner, id, activeResponder); err != nil {
 		return nil, err
 	}
