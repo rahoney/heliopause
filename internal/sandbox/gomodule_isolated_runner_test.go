@@ -125,6 +125,9 @@ func TestIsolatedGoResolverFailsClosedBeforeControlPublication(t *testing.T) {
 				!strings.Contains(err.Error(), "command_error=COMMAND_ERROR") || strings.Contains(err.Error(), "untrusted command diagnostic")) {
 				t.Fatalf("safe error code missing or raw error leaked: %v", err)
 			}
+			if test.outputFailurePhase != "" && !errors.Is(goModuleRunnerFailure("go module graph failed", err), runner.outputError) {
+				t.Errorf("native error lost at %s", test.outputFailurePhase)
+			}
 			if service.remove != 1 {
 				t.Fatal("network cleanup omitted")
 			}
@@ -312,12 +315,14 @@ func (r *goResolverControlClockRunner) Output(ctx context.Context, binary string
 func TestIsolatedGoResolverReportsFailedControlTimingBeforeCleanup(t *testing.T) {
 	const deadline = 8 * time.Minute
 	for _, tc := range []struct {
-		name            string
-		toolchainDelay  time.Duration
-		failImmediately bool
-		wantElapsed     time.Duration
+		name              string
+		toolchainDelay    time.Duration
+		failImmediately   bool
+		wantElapsed       time.Duration
+		deadlineAtVersion bool
 	}{
 		{name: "control consumes the deadline", wantElapsed: deadline},
+		{name: "version returns success after the deadline", toolchainDelay: deadline + time.Nanosecond, deadlineAtVersion: true},
 		{name: "toolchain consumes most of the deadline", toolchainDelay: deadline - time.Second, wantElapsed: time.Second},
 		{name: "cleanup follows immediate control failure", failImmediately: true},
 	} {
@@ -360,6 +365,13 @@ func TestIsolatedGoResolverReportsFailedControlTimingBeforeCleanup(t *testing.T)
 					t.Fatalf("elapsed with cleanup = %s, want %s", got, wantTotal)
 				}
 				report := goModuleRunnerFailure("go module download failed", err).Error()
+				if tc.deadlineAtVersion {
+					if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(report, "phase=TOOLCHAIN_QUERY command_context=DEADLINE_EXCEEDED") ||
+						len(runner.inputCalls) != 1 || !strings.Contains(report, "reason=PROFILE_LOOKUP_FAILURE") {
+						t.Fatalf("deadline at version return lost or attributed to next input: %v", err)
+					}
+					return
+				}
 				for _, field := range []string{
 					"phase=CONTROLS input=go.sum",
 					fmt.Sprintf("control_elapsed_us=%d ", tc.wantElapsed.Microseconds()),
@@ -480,6 +492,13 @@ func TestGoResolverDistinguishesCommandAndAdmissionFailures(t *testing.T) {
 			if strings.Contains(err.Error(), " admission_reason=OBSERVER_AUTHORITY_AMBIGUOUS") != test.failCommand {
 				t.Fatalf("independent admission cause lost or misattributed: %v", err)
 			}
+			if test.failCommand {
+				wrapped := goModuleRunnerFailure("go module download failed", err)
+				var exit *exec.ExitError
+				if !errors.As(wrapped, &exit) || exit.ExitCode() != 37 || !errors.Is(wrapped, errObserverAuthorityAmbiguous) {
+					t.Fatalf("native command or admission error lost: %v", wrapped)
+				}
+			}
 			if strings.Contains(err.Error(), "controlled success") || strings.Contains(err.Error(), "exit status 37") {
 				t.Fatalf("private output or command error leaked: %v", err)
 			}
@@ -514,13 +533,99 @@ func TestGoResolverKeepsCommandExitAfterCancellation(t *testing.T) {
 		err  error
 	}{
 		{"direct", native},
-		{"admission", directExecStreamAdmissionFailure{phase: "ADMISSION_FINALIZATION", commandErr: native, finishErr: context.DeadlineExceeded}},
+		{"joined", errors.Join(native, ctx.Err())},
+		{"admission", directExecStreamAdmissionFailure{error: errors.Join(native, context.DeadlineExceeded), phase: "ADMISSION_FINALIZATION", commandErr: native, finishErr: context.DeadlineExceeded}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failure := classifyGoResolverCommandFailure(ctx, tc.err, false)
 			report := (&isolatedGoResolverFailure{commandFailure: failure}).Error()
+			if !errors.Is(failure.cause, native) || !errors.Is(failure.cause, context.Canceled) {
+				t.Fatalf("lost native exit or cancellation cause: %v", report)
+			}
 			if failure.reason != "EXIT_STATUS_37" || !strings.Contains(report, " command_context=CANCELED") {
 				t.Fatalf("lost command result or cancellation: %s", report)
+			}
+		})
+	}
+}
+
+type goResolverCancelRunner struct {
+	goResolverTestRunner
+	cancel context.CancelFunc
+	at     string
+}
+
+func (r *goResolverCancelRunner) RunOutput(ctx context.Context, w io.Writer, bin string, args ...string) error {
+	err := r.goResolverTestRunner.RunOutput(ctx, w, bin, args...)
+	if args[len(args)-1] == r.at {
+		r.cancel()
+	}
+	return err
+}
+
+func (r *goResolverCancelRunner) RunInput(ctx context.Context, in io.Reader, bin string, args ...string) error {
+	err := r.goResolverTestRunner.RunInput(ctx, in, bin, args...)
+	if strings.HasSuffix(args[len(args)-1], "/"+r.at) {
+		r.cancel()
+	}
+	return err
+}
+
+func (r *goResolverCancelRunner) Output(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	out, err := r.recordingRunner.Output(ctx, bin, args...)
+	if args[0] == "rm" && r.at == "cleanup" {
+		r.cancel()
+	}
+	return out, err
+}
+
+func TestGoResolverCancellationStopsAtCompletionBoundary(t *testing.T) {
+	const mod = "module example.com/project\n\ngo 1.26\n"
+	const selected = "module example.com/project\n\ngo 1.27.0\n"
+	for _, tc := range []struct {
+		at, phase  string
+		inputCalls int
+	}{
+		{"version", "TOOLCHAIN_QUERY", 1},
+		{"go.mod", "CONTROLS input=go.mod", 2},
+		{"graph", "COMMAND", 3},
+		{"cleanup", "CLEANUP", 3},
+	} {
+		t.Run(tc.at, func(t *testing.T) {
+			workspace, closeWorkspace, err := privateGoProjectWorkspace([]byte(mod), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeWorkspace()
+			env, closeEnv, err := privateGoResolverEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeEnv()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			runner := &goResolverCancelRunner{
+				goResolverTestRunner: goResolverTestRunner{
+					recordingRunner: recordingRunner{responses: [][]byte{[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil, nil}},
+					outputQueue:     [][]byte{[]byte("go version go" + PinnedGoRuntime().GoVersion + " linux/amd64"), []byte("graph"), []byte(selected), nil},
+				},
+				cancel: cancel, at: tc.at,
+			}
+			policy := &recordingResolverPolicyService{}
+			resolver, err := newIsolatedGoModuleRunner(runner, goResolverTestEndpoints{}, &recordingObserver{reader: &traceReader{}}, availableGoProbe, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := resolver.RunGo(ctx, workspace, env, "mod", "graph")
+			controls, readErr := readGoFrozenControls(workspace)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			got, sum, readErr := goFrozenControlBodies(controls)
+			if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "phase="+tc.phase) ||
+				len(out) != 0 || len(runner.inputCalls) != tc.inputCalls || policy.remove != 1 ||
+				readErr != nil || string(got) != mod || len(sum) != 0 {
+				t.Fatalf("err=%v inputs=%d output_bytes=%d original_controls=%t removals=%d", err, len(runner.inputCalls), len(out), string(got) == mod, policy.remove)
 			}
 		})
 	}
