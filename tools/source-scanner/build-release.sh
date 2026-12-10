@@ -37,15 +37,20 @@ rust_version=$(jq -er '.rust_release' "$inputs")
 rust_date=$(jq -er '.rust_date' "$inputs")
 
 fetch() {
-    local name=$1 url=$2 maximum=$3 expected=$4 fallback=${5-}
+    local name=$1 url=$2 maximum=$3 expected=$4
+    shift 4
     local destination="$work/download/$name"
     if [[ ! -e $destination ]]; then
         local curl_options=(--fail --show-error --silent --location --proto '=https' --proto-redir '=https'
             --connect-timeout 15 --max-time 120 --max-filesize "$maximum" --output "$destination")
-        if ! curl "${curl_options[@]}" "$url"; then
-            test -n "$fallback" || return 1
-            curl "${curl_options[@]}" "$fallback"
-        fi
+        local source fetched=false
+        for source in "$url" "$@"; do
+            if curl "${curl_options[@]}" "$source"; then
+                fetched=true
+                break
+            fi
+        done
+        "$fetched" || return 1
     fi
     test -f "$destination" && test ! -L "$destination"
     test "$(stat -c '%s' "$destination")" -le "$maximum"
@@ -92,7 +97,8 @@ glibc_directory=$(jq -er '.glibc_source.directory' "$inputs")
 glibc_url="https://snapshot.ubuntu.com/ubuntu/$snapshot/$glibc_directory"
 while IFS=$'\t' read -r leaf expected; do
     fetch "$leaf" "$glibc_url/$leaf" 33554432 "$expected" \
-        "https://archive.ubuntu.com/ubuntu/$glibc_directory/$leaf"
+        "https://archive.ubuntu.com/ubuntu/$glibc_directory/$leaf" \
+        "https://launchpad.net/ubuntu/+archive/primary/+files/$leaf"
 done < <(jq -er '.glibc_source.files | to_entries[] | [.key, .value] | @tsv' "$inputs")
 
 build="$work/scanner"
