@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -952,7 +953,7 @@ func TestDirectExecInvalidatesAfterElapsedDeadline(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatal("fixture requires cancellation delivery to remain pending")
 	}
-	failure := ambiguousDirectExecAdmission(ctx, directExecAdmission{containerID: id, generation: session.generation, session: session, lifecycle: lease}, context.DeadlineExceeded)
+	failure := awaitConsumedDirectExecAdmission(ctx, directExecAdmission{containerID: id, generation: session.generation, session: session, lifecycle: lease})
 	t.Logf("elapsed_absolute_deadline=true context_error_pending=%t invalidate_acks=%d fallbacks=%d session_active=%t deadline_preserved=%t",
 		ctx.Err() == nil, invalidations.Load(), stops.Load(), activeObserverSession(id) == session, errors.Is(failure, context.DeadlineExceeded))
 	if invalidations.Load() != 1 || stops.Load() != 0 || activeObserverSession(id) != nil ||
@@ -1703,4 +1704,60 @@ func TestObservedProcessDrainUsesOnlyObserverExitLedger(t *testing.T) {
 	if code, err := awaitLifecycleDescendants(context.Background(), &admissionAwareCommandRunner{}, "0123456789abcde9"); code != "M3_DYNAMIC_OBSERVER_FAILED" || err == nil {
 		t.Fatal("production runner without a session did not fail closed", code, err)
 	}
+}
+
+func TestDirectExecInvalidationOutlivesCallerDeadline(t *testing.T) {
+	const id = "0123456789abcdef"
+	var stops atomic.Int32
+	releaseACK := make(chan struct{})
+	withAdmissionControl(t, func(conn *net.UnixConn, request admissionRequest) {
+		switch request.Op {
+		case "profile":
+			_, _ = conn.Write(profileACK(request))
+		case "status":
+			_, _ = conn.Write(admissionACK(request, "fault"))
+		case "invalidate":
+			<-releaseACK
+			ack, _ := json.Marshal(map[string]string{"op": "ack", "ack_op": "invalidate", "status": "invalidated", "container_id": request.ContainerID, "session_generation": request.Generation})
+			_, _ = conn.Write(ack)
+		}
+	})
+	session := registerAdmissionSession(t, id)
+	attachTestFailStop(session, func(context.Context) error { stops.Add(1); return nil })
+	lease, err := acquireDirectExecLifecycle(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.release()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	context.AfterFunc(ctx, func() { close(releaseACK) })
+	_, err = directExecAdmissionStatus(ctx, directExecAdmission{containerID: id, generation: session.generation, session: session, lifecycle: lease, mode: boundaryLaunchMode, nonce: strings.Repeat("b", directExecAdmissionNonceChars)})
+	if !errors.Is(err, errObserverAuthorityAmbiguous) || stops.Load() != 0 || activeObserverSession(id) != nil {
+		t.Fatalf("terminal resolution: %v, fail-stops %d", err, stops.Load())
+	}
+}
+
+func TestTerminalPeerLockUsesCleanupDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var peer observerControlPeer
+		peer.mu.Lock()
+		released := make(chan struct{})
+		defer func() { <-released }()
+		go func() {
+			time.Sleep(5 * time.Second)
+			peer.mu.Unlock()
+			close(released)
+		}()
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), directExecAdmissionTimeout)
+		defer cancel()
+		err := peer.lockAuthorizedPeer(ctx, nil, func(bool) {})
+		if err == nil {
+			peer.mu.Unlock()
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != directExecAdmissionTimeout {
+			t.Fatalf("contended invalidation lock returned %v after %s", err, time.Since(start))
+		}
+	})
 }

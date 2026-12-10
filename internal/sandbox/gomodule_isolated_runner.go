@@ -51,6 +51,7 @@ type isolatedGoResolverFailure struct {
 
 type goResolverCommandFailure struct {
 	reason          string
+	contextReason   string
 	admission       string
 	admissionReason string
 }
@@ -62,6 +63,9 @@ func (e *isolatedGoResolverFailure) Error() string {
 	}
 	if e.commandFailure.reason != "" {
 		message += " command_error=" + e.commandFailure.reason
+	}
+	if e.commandFailure.contextReason != "" {
+		message += " command_context=" + e.commandFailure.contextReason
 	}
 	if e.commandFailure.admission != "" {
 		message += " admission_error=" + e.commandFailure.admission
@@ -359,18 +363,20 @@ func (r *IsolatedGoModuleRunner) boundedOutput(ctx context.Context, containerID 
 
 func classifyGoResolverCommandFailure(ctx context.Context, err error, outputExceeded bool) goResolverCommandFailure {
 	var failure goResolverCommandFailure
+	if cause := ctx.Err(); cause != nil {
+		failure.contextReason = pythonCommandErrorReason(cause)
+	}
 	var admission directExecStreamAdmissionFailure
 	if errors.As(err, &admission) {
 		if admission.commandErr == nil && !outputExceeded {
-			return goResolverCommandFailure{reason: admission.phase}
+			failure.reason = admission.phase
+			return failure
 		}
 		failure.admission = admission.phase
 		if admission.finishErr != nil {
 			failure.admissionReason = pythonCommandErrorReason(admission.finishErr)
 		}
 		err = admission.commandErr
-	} else {
-		err = errors.Join(err, ctx.Err())
 	}
 	if outputExceeded {
 		failure.reason = "OUTPUT_LIMIT"

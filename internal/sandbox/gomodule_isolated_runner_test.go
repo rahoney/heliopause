@@ -500,3 +500,28 @@ func TestGoResolverDistinguishesCommandAndAdmissionFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestGoResolverKeepsCommandExitAfterCancellation(t *testing.T) {
+	native := exec.Command("/bin/sh", "-c", "exit 37").Run()
+	var exit *exec.ExitError
+	if !errors.As(native, &exit) || exit.ExitCode() != 37 {
+		t.Fatalf("expected exit 37, got %v", native)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"direct", native},
+		{"admission", directExecStreamAdmissionFailure{phase: "ADMISSION_FINALIZATION", commandErr: native, finishErr: context.DeadlineExceeded}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := classifyGoResolverCommandFailure(ctx, tc.err, false)
+			report := (&isolatedGoResolverFailure{commandFailure: failure}).Error()
+			if failure.reason != "EXIT_STATUS_37" || !strings.Contains(report, " command_context=CANCELED") {
+				t.Fatalf("lost command result or cancellation: %s", report)
+			}
+		})
+	}
+}
