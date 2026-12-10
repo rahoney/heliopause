@@ -10,6 +10,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,7 +50,7 @@ func (e *RequestError) Unwrap() error { return e.cause }
 // LastKind returns a safe, stable category without a URL or network address.
 func (e *RequestError) LastKind() string { return e.last }
 func (e *RequestError) Timeout() bool {
-	return e.last == "dns_timeout" || e.last == "connect_timeout" || e.last == "request_timeout" || e.last == "request_deadline"
+	return e.last == "dns_timeout" || e.last == "connect_timeout" || e.last == "http2_header_timeout" || e.last == "request_timeout" || e.last == "request_deadline"
 }
 func (e *RequestError) Temporary() bool { return e.Timeout() }
 
@@ -67,6 +69,17 @@ func (b *cancelBody) Close() error {
 // connection setup. Both attempts share the original request and client limit.
 // HTTP status, TLS, response body and integrity failures are never retried.
 func Do(client *http.Client, request *http.Request) (*http.Response, error) {
+	return do(client, request, false)
+}
+
+// DoMetadata also permits a single retry of a written HTTP/2 metadata GET
+// that timed out before any response. Connection and header failures share
+// the same two attempts and the same overall deadline.
+func DoMetadata(client *http.Client, request *http.Request) (*http.Response, error) {
+	return do(client, request, true)
+}
+
+func do(client *http.Client, request *http.Request, metadata bool) (*http.Response, error) {
 	if client == nil || request == nil {
 		return nil, errors.New("public GET client or request is missing")
 	}
@@ -77,12 +90,12 @@ func Do(client *http.Client, request *http.Request) (*http.Response, error) {
 	}
 	budget := connectBudget(ctx)
 	request = request.WithContext(context.WithValue(ctx, connectBudgetKey{}, budget))
-	response, firstErr := client.Do(request)
+	response, firstKind, firstErr := attempt(client, request, metadata)
 	if firstErr == nil {
 		return finish(response, cancel), nil
 	}
-	firstKind := failureKind(firstErr, response)
-	if response != nil || request.Method != http.MethodGet || request.Body != nil || ctx.Err() != nil || !retryableConnect(firstErr) {
+	canRetry := retryableConnect(firstErr) || firstKind == "http2_header_timeout"
+	if response != nil || request.Method != http.MethodGet || request.Body != nil || ctx.Err() != nil || !canRetry {
 		cause := safeCause(ctx, firstErr)
 		if cancel != nil {
 			cancel()
@@ -92,7 +105,7 @@ func Do(client *http.Client, request *http.Request) (*http.Response, error) {
 	// A second dial gets a fresh share of the *remaining* total budget.
 	// Transport may keep a dial running briefly after its request is canceled.
 	retry := request.Clone(context.WithValue(ctx, connectBudgetKey{}, connectBudget(ctx)))
-	response, lastErr := client.Do(retry)
+	response, lastKind, lastErr := attempt(client, retry, metadata)
 	if lastErr == nil {
 		return finish(response, cancel), nil
 	}
@@ -100,7 +113,32 @@ func Do(client *http.Client, request *http.Request) (*http.Response, error) {
 	if cancel != nil {
 		cancel()
 	}
-	return response, &RequestError{first: firstKind, last: failureKind(lastErr, response), attempts: 2, cause: cause}
+	return response, &RequestError{first: firstKind, last: lastKind, attempts: 2, cause: cause}
+}
+
+func attempt(client *http.Client, request *http.Request, metadata bool) (*http.Response, string, error) {
+	var http2, written, responseStarted atomic.Bool
+	if _, bounded := request.Context().Deadline(); metadata && bounded {
+		trace := &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				conn, ok := info.Conn.(*tls.Conn)
+				http2.Store(ok && conn.ConnectionState().NegotiatedProtocol == "h2")
+				written.Store(false)
+			},
+			WroteRequest:         func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
+			GotFirstResponseByte: func() { responseStarted.Store(true) },
+		}
+		request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
+	}
+	response, err := client.Do(request)
+	if err == nil {
+		return response, "", nil
+	}
+	var timeout net.Error
+	if response == nil && request.Context().Err() == nil && http2.Load() && written.Load() && !responseStarted.Load() && errors.As(err, &timeout) && timeout.Timeout() {
+		return nil, "http2_header_timeout", err
+	}
+	return response, failureKind(err, response), err
 }
 
 func safeCause(ctx context.Context, err error) error {

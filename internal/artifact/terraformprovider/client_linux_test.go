@@ -5,12 +5,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rahoney/heliopause/internal/artifact/githubrelease"
 	"github.com/rahoney/heliopause/internal/core/domain"
@@ -309,6 +313,77 @@ func TestAcquisitionStorageAdmissionAndLastUse(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(client.intakeRoot, run.String())); !os.IsNotExist(err) {
 				t.Fatalf("completed intake remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestRegistrySelectionHandlesHTTP2HeaderTimeoutWithinBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		stalls        int32
+		failFirstDial bool
+	}{
+		{"transient header delay", 1, false},
+		{"persistent header delay", 2, false},
+		{"connection then header delay", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, fixtures, ref := clientFixture(t)
+			target := "/v1/providers/hashicorp/random/versions"
+			stage := "versions"
+			if tc.failFirstDial {
+				target, stage = "/.well-known/terraform.json", "discovery"
+			}
+			var attempts, dials atomic.Int32
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.ProtoMajor != 2 {
+					t.Errorf("protocol %s", req.Proto)
+				}
+				if req.URL.Path == target && attempts.Add(1) <= tc.stalls {
+					<-req.Context().Done()
+					return
+				}
+				body, exists := fixtures.bodies[registryEndpoint+req.URL.Path]
+				if !exists {
+					http.NotFound(w, req)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(body)
+			}))
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+			resolver, err := NewPublicResolver()
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := resolver.client.Transport.(*http.Transport)
+			defer transport.CloseIdleConnections()
+			transport.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+			transport.TLSClientConfig.ServerName = "127.0.0.1"
+			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				if tc.failFirstDial && dials.Add(1) == 1 {
+					return nil, &net.OpError{Op: "dial", Net: network, Err: context.DeadlineExceeded}
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+			}
+			transport.ResponseHeaderTimeout = 200 * time.Millisecond
+			snapshot, artifact, err := resolver.ResolveSnapshot(context.Background(), ref)
+			wantRequests := int32(2)
+			if tc.failFirstDial {
+				wantRequests = 1
+			}
+			if attempts.Load() != wantRequests {
+				t.Fatalf("GET count=%d, want=%d, error=%v", attempts.Load(), wantRequests, err)
+			}
+			if tc.stalls == 1 && !tc.failFirstDial {
+				if err != nil || len(snapshot.Package) == 0 || artifact.SHA256 == "" {
+					t.Fatalf("selection failed: %v", err)
+				}
+			} else if err == nil || len(snapshot.Package) != 0 || !strings.Contains(err.Error(), stage) || !strings.Contains(err.Error(), "attempts=2") || !strings.Contains(err.Error(), "last=http2_header_timeout") {
+				t.Fatalf("expected bounded versions failure: %v", err)
 			}
 		})
 	}

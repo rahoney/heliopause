@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -111,14 +112,14 @@ func (r *Resolver) resolveSnapshot(ctx context.Context, reference domain.Artifac
 	var err error
 	snapshot.Discovery, err = r.readJSON(ctx, "/.well-known/terraform.json", 64<<10)
 	if err != nil {
-		return snapshot, ProviderArtifact{}, err
+		return snapshot, ProviderArtifact{}, fmt.Errorf("read terraform Registry discovery metadata: %w", err)
 	}
 	if err := ValidateDiscovery(snapshot.Discovery); err != nil {
 		return snapshot, ProviderArtifact{}, err
 	}
 	snapshot.Versions, err = r.readJSON(ctx, "/v1/providers/"+parts[0]+"/versions", 2<<20)
 	if err != nil {
-		return snapshot, ProviderArtifact{}, err
+		return snapshot, ProviderArtifact{}, fmt.Errorf("read terraform Registry versions metadata: %w", err)
 	}
 	if upgrade != nil {
 		parts[1], err = selectUpgradeVersion(ctx, snapshot.Versions, upgrade.Constraints, r.platform)
@@ -135,7 +136,7 @@ func (r *Resolver) resolveSnapshot(ctx context.Context, reference domain.Artifac
 	}
 	snapshot.Package, err = r.readJSON(ctx, "/v1/providers/"+parts[0]+"/"+parts[1]+"/download/"+r.platform.OS+"/"+r.platform.Arch, maximumPackageResponseBytes)
 	if err != nil {
-		return snapshot, ProviderArtifact{}, err
+		return snapshot, ProviderArtifact{}, fmt.Errorf("read terraform Registry package metadata: %w", err)
 	}
 	artifact, err := snapshot.Parse(reference, r.platform)
 	return snapshot, artifact, err
@@ -170,9 +171,9 @@ func (r *Resolver) readJSON(ctx context.Context, relative string, limit int64) (
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "helox/0")
-	response, err := publichttp.Do(r.client, request)
+	response, err := publichttp.DoMetadata(r.client, request)
 	if err != nil {
-		return nil, errors.Join(errors.New("request terraform Registry metadata"), err)
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || response.ContentLength > limit || (response.Header.Get("Content-Type") != "application/json" && !strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "application/json;")) {
