@@ -113,12 +113,13 @@ docker run --rm --pull=never --platform linux/amd64 \
   --env "EXPECTED_BAZEL_SHA512=$bazel_sha512" \
   --env "EXPECTED_STAMP=$expected_stamp" \
   --mount "type=bind,src=$work_root,dst=$work_root" \
+  --mount "type=bind,src=$PWD/tools/gvisor/bazel-downloader.cfg,dst=/etc/haa-bazel-downloader.cfg,readonly" \
   --workdir "$work_root/gvisor" --entrypoint /bin/sh "$builder_ref" -c '
     set -eu
     test "$(/usr/local/bin/bazel --version)" = "bazel $EXPECTED_BAZEL_VERSION"
     test "$(sha512sum /usr/local/bin/bazel | awk "{print \$1}")" = "$EXPECTED_BAZEL_SHA512"
     test "$(git describe --always --tags --abbrev=12 --dirty)" = "$EXPECTED_STAMP"
-    /usr/local/bin/bazel build -c opt //:release
+    /usr/local/bin/bazel build --downloader_config=/etc/haa-bazel-downloader.cfg -c opt //:release
   '
 
 module_lock_path="$work_root/gvisor/MODULE.bazel.lock"

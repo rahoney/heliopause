@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -915,6 +916,52 @@ func TestOwnerTimeoutCleansUpBeforeLifecycleRelease(t *testing.T) {
 	lifecycle.release()
 }
 
+type elapsedDeadlineContext struct {
+	context.Context
+	instant time.Time
+}
+
+func (c elapsedDeadlineContext) Deadline() (time.Time, bool) { return c.instant, true }
+
+func TestDirectExecInvalidatesAfterElapsedDeadline(t *testing.T) {
+	const id = "0123456789abcdef"
+	var invalidations, stops atomic.Int32
+	withAdmissionControl(t, func(connection *net.UnixConn, request admissionRequest) {
+		var response []byte
+		switch request.Op {
+		case "profile":
+			response = profileACK(request)
+		case "invalidate":
+			invalidations.Add(1)
+			response, _ = json.Marshal(map[string]string{"op": "ack", "ack_op": "invalidate", "status": "invalidated", "container_id": request.ContainerID, "session_generation": request.Generation})
+		default:
+			t.Errorf("unexpected operation %s", request.Op)
+			return
+		}
+		if _, err := connection.Write(response); err != nil {
+			t.Errorf("write mock ACK: %v", err)
+		}
+	})
+	session := registerAdmissionSession(t, id)
+	attachTestFailStop(session, func(context.Context) error { stops.Add(1); return nil })
+	lease, err := acquireDirectExecLifecycle(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.release()
+	ctx := elapsedDeadlineContext{Context: context.Background(), instant: time.Now().Add(-time.Millisecond)}
+	if ctx.Err() != nil {
+		t.Fatal("fixture requires cancellation delivery to remain pending")
+	}
+	failure := awaitConsumedDirectExecAdmission(ctx, directExecAdmission{containerID: id, generation: session.generation, session: session, lifecycle: lease})
+	t.Logf("elapsed_absolute_deadline=true context_error_pending=%t invalidate_acks=%d fallbacks=%d session_active=%t deadline_preserved=%t",
+		ctx.Err() == nil, invalidations.Load(), stops.Load(), activeObserverSession(id) == session, errors.Is(failure, context.DeadlineExceeded))
+	if invalidations.Load() != 1 || stops.Load() != 0 || activeObserverSession(id) != nil ||
+		!errors.Is(failure, context.DeadlineExceeded) || !errors.Is(failure, errObserverAuthorityAmbiguous) {
+		t.Fatalf("expired caller deadline changed terminal resolution: %v", failure)
+	}
+}
+
 func TestWaitingLifecycleRevalidatesAfterOwnerPoison(t *testing.T) {
 	withShortAdmissionCompletionTimeout(t)
 	const containerID = "0123456789abcdef"
@@ -1656,5 +1703,95 @@ func TestObservedProcessDrainUsesOnlyObserverExitLedger(t *testing.T) {
 	}
 	if code, err := awaitLifecycleDescendants(context.Background(), &admissionAwareCommandRunner{}, "0123456789abcde9"); code != "M3_DYNAMIC_OBSERVER_FAILED" || err == nil {
 		t.Fatal("production runner without a session did not fail closed", code, err)
+	}
+}
+
+func TestDirectExecInvalidationOutlivesCallerDeadline(t *testing.T) {
+	const id = "0123456789abcdef"
+	var stops atomic.Int32
+	releaseACK := make(chan struct{})
+	withAdmissionControl(t, func(conn *net.UnixConn, request admissionRequest) {
+		switch request.Op {
+		case "profile":
+			_, _ = conn.Write(profileACK(request))
+		case "status":
+			_, _ = conn.Write(admissionACK(request, "fault"))
+		case "invalidate":
+			<-releaseACK
+			ack, _ := json.Marshal(map[string]string{"op": "ack", "ack_op": "invalidate", "status": "invalidated", "container_id": request.ContainerID, "session_generation": request.Generation})
+			_, _ = conn.Write(ack)
+		}
+	})
+	session := registerAdmissionSession(t, id)
+	attachTestFailStop(session, func(context.Context) error { stops.Add(1); return nil })
+	lease, err := acquireDirectExecLifecycle(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.release()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	context.AfterFunc(ctx, func() { close(releaseACK) })
+	_, err = directExecAdmissionStatus(ctx, directExecAdmission{containerID: id, generation: session.generation, session: session, lifecycle: lease, mode: boundaryLaunchMode, nonce: strings.Repeat("b", directExecAdmissionNonceChars)})
+	if !errors.Is(err, errObserverAuthorityAmbiguous) || stops.Load() != 0 || activeObserverSession(id) != nil {
+		t.Fatalf("terminal resolution: %v, fail-stops %d", err, stops.Load())
+	}
+}
+
+func TestTerminalPeerLockUsesCleanupDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer := observerControlPeer{turn: make(chan struct{}, 1)}
+		peer.turn <- struct{}{}
+		released := make(chan struct{})
+		defer func() { <-released }()
+		go func() {
+			time.Sleep(5 * time.Second)
+			peer.releaseTurn()
+			close(released)
+		}()
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), directExecAdmissionTimeout)
+		defer cancel()
+		err := peer.lockAuthorizedPeer(ctx, nil, func(bool) {})
+		if err == nil {
+			peer.releaseTurn()
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != directExecAdmissionTimeout {
+			t.Fatalf("contended invalidation lock returned %v after %s", err, time.Since(start))
+		}
+	})
+}
+
+func TestControlPeerWaitResumesWhenPreviousCallReturns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer := observerControlPeer{turn: make(chan struct{}, 1)}
+		peer.turn <- struct{}{}
+		go func() {
+			time.Sleep(3 * time.Millisecond)
+			peer.releaseTurn()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err := peer.lockAuthorizedPeer(ctx, nil, func(bool) {})
+		if err == nil {
+			peer.releaseTurn()
+		}
+		if elapsed := time.Since(start); err != nil || elapsed != 3*time.Millisecond {
+			t.Fatalf("available peer returned after %s: %v", elapsed, err)
+		}
+	})
+}
+
+func TestControlPeerOpenHonorsCallerCancellation(t *testing.T) {
+	withAdmissionControl(t, func(*net.UnixConn, admissionRequest) {})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	peer, err := openObserverControlPeer(ctx, "profile")
+	if peer != nil {
+		peer.Close()
+	}
+	if peer != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled open acquired peer=%t error=%v", peer != nil, err)
 	}
 }

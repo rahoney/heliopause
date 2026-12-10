@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -203,8 +204,60 @@ func prepareGoBuildIntegrationProject(t *testing.T, reference, main string) (con
 	if reference != "" {
 		args = []string{"go", "get", reference}
 	}
+	started := time.Now()
 	if err := bootstrap.Run(ctx, args, &stdout, &stderr); err != nil {
+		finished := time.Now()
+		deadline, _ := ctx.Deadline()
+		t.Cleanup(func() { logGoResolverEvents(t, started, finished, deadline) })
 		t.Fatalf("actual retained approval: %v stdout=%s stderr=%s", err, stdout.String(), stderr.String())
 	}
 	return ctx, root, project
+}
+
+// The resolver removes the container before returning an error. Query the
+// retained Engine events before the next test starts, including the original
+// deadline so exits during cleanup can be distinguished from earlier exits.
+func logGoResolverEvents(t *testing.T, started, finished, deadline time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Docker includes the entire command in the action for exec_create/start.
+	// Quote attribute values to keep each event on one line.
+	const format = `{{$op := index (split (printf "%s" .Action) ":") 0 -}}
+{{.TimeNano}} {{$op}} {{.Actor.ID}}
+{{- if or (eq $op "exec_create") (eq $op "exec_start") (eq $op "exec_die")}} exec={{printf "%.65q" (index .Actor.Attributes "execID")}}{{end}}
+{{- if or (eq $op "exec_die") (eq $op "die")}} exit={{printf "%.4q" (index .Actor.Attributes "exitCode")}}{{end}}`
+	executor, err := hosttool.NewSystem(ctx)
+	if err != nil {
+		t.Logf("Docker event history unavailable: %v", err)
+		return
+	}
+	defer func() {
+		if err := executor.Close(); err != nil {
+			t.Logf("Docker diagnostic cleanup: %v", err)
+		}
+	}()
+	rows, err := executor.Output(ctx, "docker", "events",
+		"--since", started.UTC().Format(time.RFC3339Nano), "--until", finished.UTC().Format(time.RFC3339Nano),
+		"--filter", "type=container", "--filter", "image="+sandbox.PinnedGoRuntime().ImageReference,
+		"--filter", "event=create", "--filter", "event=exec_create", "--filter", "event=exec_start", "--filter", "event=exec_die",
+		"--filter", "event=kill", "--filter", "event=oom", "--filter", "event=die", "--filter", "event=destroy", "--format", format)
+	if err != nil {
+		t.Logf("Docker event history unavailable: %v", err)
+		return
+	}
+	t.Logf("Retained Docker events for the Go image (start_ns=%d deadline_ns=%d returned_ns=%d rows=%d)",
+		started.UnixNano(), deadline.UnixNano(), finished.UnixNano(), bytes.Count(rows, []byte("\n")))
+	// Container labels also occupy Docker's attributes map. Only log the
+	// expected ID and status shapes. This history is diagnostic only.
+	row := regexp.MustCompile(`^[0-9]{1,19} (?:create|kill|oom|die|destroy|exec_create|exec_start|exec_die) [a-f0-9]{64}(?: exec="[a-f0-9]{64}")?(?: exit="[0-9]{1,3}")?$`)
+	for line := range strings.Lines(string(rows)) {
+		line = strings.TrimSuffix(line, "\n")
+		if row.MatchString(line) {
+			t.Log(line)
+		} else {
+			t.Log("Docker event with unexpected fields omitted")
+		}
+	}
 }

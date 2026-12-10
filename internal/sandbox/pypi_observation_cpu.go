@@ -145,10 +145,17 @@ func (d ObservationResourceReadTiming) diagnostic() string {
 	return fmt.Sprintf(" transport_started_unix_ns=%d identity_ns=%d dial_ns=%d encode_ns=%d response_ns=%d reverify_ns=%d transport_total_ns=%d", d.StartedUnixNS, d.IdentityNS, d.DialNS, d.EncodeNS, d.ResponseNS, d.ReverifyNS, d.TotalNS)
 }
 
-// beginTransition and endTransition bracket a trusted Docker create/start or
-// drain operation. The watcher cannot mistake an admitted but not yet
+// Suspend periodic reads only during start and cgroup registration. The watcher cannot mistake an admitted but not yet
 // registered cgroup member for an unrelated process. The parent counter is
 // sampled on both sides, and the reserved stop bound limits the gap.
+func (w *observationCPUWatch) duringRegistration(ctx context.Context, register func() error) error {
+	if err := w.beginTransition(ctx); err != nil {
+		return err
+	}
+	err := register()
+	return errors.Join(err, w.endTransition(context.Background()))
+}
+
 func (w *observationCPUWatch) beginTransition(ctx context.Context) error {
 	return w.beginLifecycle(ctx, false)
 }

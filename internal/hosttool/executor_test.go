@@ -3,6 +3,7 @@ package hosttool
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -313,4 +314,13 @@ func trustedFixtureExecutable(t *testing.T) string {
 	}
 	t.Skip("no root-owned non-symlink fixture executable")
 	return ""
+}
+
+func TestBoundedCommandOutputAccountsForCopiedBytes(t *testing.T) {
+	out := &boundedCommandOutput{remaining: 16}
+	input := struct{ io.Reader }{strings.NewReader("abc")}
+	n, err := io.Copy(out, input)
+	if err != nil || n != 3 || out.remaining != 13 {
+		t.Fatalf("copy wrote %d bytes, remaining=%d, err=%v", n, out.remaining, err)
+	}
 }

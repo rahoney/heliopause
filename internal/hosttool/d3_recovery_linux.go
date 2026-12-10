@@ -79,6 +79,10 @@ func (r *d3Recovery) authorize(peer d3Peer) (uint32, error) {
 func (r *d3Recovery) change(generation uint32, update func(*d3Record) error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.changeLocked(generation, update)
+}
+
+func (r *d3Recovery) changeLocked(generation uint32, update func(*d3Record) error) error {
 	if r.fault || r.journal.record == nil || generation == 0 || r.generation != generation || r.peer.pid == 0 {
 		return errD3Unconfirmed
 	}

@@ -471,11 +471,11 @@ func (r *Resolver) fetchMetadataBody(ctx context.Context, packageName, version s
 	}
 	request.Header.Set("Accept", accept)
 	request.Header.Set("User-Agent", "helox/0")
-	do := func(request *http.Request) (*http.Response, error) { return publichttp.Do(r.client, request) }
+	do := publichttp.Do
 	if retryBunHeaders {
-		do = r.requestBunMetadata
+		do = publichttp.DoMetadata
 	}
-	response, err := do(request)
+	response, err := do(r.client, request)
 	if err != nil {
 		return nil, fmt.Errorf("request npm metadata: %w", err)
 	}

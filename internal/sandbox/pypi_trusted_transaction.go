@@ -703,21 +703,6 @@ func (t *pythonTransactionExecutor) startPhase(ctx context.Context, phase python
 		}
 		t.retainPhaseSetupFailure(phase, ordinal, stage, cause)
 	}()
-	if t.watch != nil {
-		if err := t.watch.beginTransition(ctx); err != nil {
-			return nil, err
-		}
-		defer func() {
-			if err := t.watch.endTransition(context.Background()); err != nil {
-				if resultErr == nil {
-					stage = "transition_end"
-				} else if cause == nil {
-					cause = resultErr
-				}
-				resultErr = errors.Join(resultErr, err)
-			}
-		}()
-	}
 	stage = "volume_verify"
 	if cause = t.volume.verify(ctx, t.backend.runner); cause != nil {
 		return nil, errors.New("python transaction volume is unavailable")
@@ -812,30 +797,43 @@ func (t *pythonTransactionExecutor) startPhase(ctx context.Context, phase python
 		return nil, err
 	}
 	runtime.trace = trace
-	stage = "runtime_start"
 	var startErr error
-	if activeResponder {
-		runtime.responder, startErr = startResponderInit(ctx, t.backend.runner, id)
-	} else {
-		startErr = discardCommand(ctx, t.backend.runner, "docker", "start", id)
-	}
-	if startErr != nil &&
-		verifyObservationRuntimeAlive(ctx, t.backend.runner, id) != nil {
-		cause = startErr
-		return nil, errors.Join(errors.New("python observation runtime startup is incomplete"), startErr)
-	}
-	stage = "cgroup_register"
-	lease, err := t.resources.Register(ctx, t.transaction, id, string(phase))
-	if err != nil || lease.CgroupParent != t.lease.CgroupParent || lease.CPU != t.lease.CPU {
-		cause = err
-		if startErr != nil {
-			stage, cause = "runtime_start", startErr
-		} else if err == nil {
-			stage = "cgroup_identity"
+	register := func() error {
+		stage = "runtime_start"
+		if activeResponder {
+			runtime.responder, startErr = startResponderInit(ctx, t.backend.runner, id)
+		} else {
+			startErr = discardCommand(ctx, t.backend.runner, "docker", "start", id)
 		}
-		return nil, errors.New("python observation runtime cgroup admission failed")
+		if startErr != nil &&
+			verifyObservationRuntimeAlive(ctx, t.backend.runner, id) != nil {
+			cause = startErr
+			return errors.Join(errors.New("python observation runtime startup is incomplete"), startErr)
+		}
+		stage = "cgroup_register"
+		lease, err := t.resources.Register(ctx, t.transaction, id, string(phase))
+		if err != nil || lease.CgroupParent != t.lease.CgroupParent || lease.CPU != t.lease.CPU {
+			cause = err
+			if startErr != nil {
+				stage, cause = "runtime_start", startErr
+			} else if err == nil {
+				stage = "cgroup_identity"
+			}
+			return errors.New("python observation runtime cgroup admission failed")
+		}
+		runtime.registered = true
+		stage = "transition_end"
+		return nil
 	}
-	runtime.registered = true
+	if t.watch != nil {
+		stage = "transition_begin"
+		err = t.watch.duringRegistration(ctx, register)
+	} else {
+		err = register()
+	}
+	if err != nil {
+		return nil, err
+	}
 	stage, cause = pythonPhaseReadinessFailure(ctx, t.backend.runner, t.observer, id, activeResponder, startErr)
 	if cause != nil {
 		return nil, errors.New("python observation runtime startup is incomplete")

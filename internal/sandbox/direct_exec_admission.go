@@ -83,17 +83,9 @@ func (r *admissionAwareCommandRunner) RunInput(ctx context.Context, input io.Rea
 	if !ok {
 		return errors.New("sandbox input stream runner is unavailable")
 	}
-	prepared, finish, err := prepareDirectExecAdmission(ctx, binary, arguments)
-	if err != nil {
-		return err
-	}
-	commandErr := runner.RunInput(ctx, input, binary, prepared...)
-	if finish != nil {
-		if finishErr := finish(ctx, commandErr == nil); finishErr != nil {
-			return errors.Join(commandErr, finishErr)
-		}
-	}
-	return commandErr
+	return runDirectExecStream(ctx, binary, arguments, func(prepared []string) error {
+		return runner.RunInput(ctx, input, binary, prepared...)
+	})
 }
 
 // Init attachment is not a direct exec admission. Artifact launches still use
@@ -160,21 +152,28 @@ func (r *admissionAwareCommandRunner) RunOutput(ctx context.Context, output io.W
 	if !ok {
 		return errors.New("sandbox output stream runner is unavailable")
 	}
+	return runDirectExecStream(ctx, binary, arguments, func(prepared []string) error {
+		return runner.RunOutput(ctx, output, binary, prepared...)
+	})
+}
+
+// Stream callers can report whether admission or the command failed without
+// exposing the command's private input, output, or underlying error text.
+func runDirectExecStream(ctx context.Context, binary string, arguments []string, run func([]string) error) error {
 	prepared, finish, err := prepareDirectExecAdmission(ctx, binary, arguments)
 	if err != nil {
-		return directExecOutputAdmissionFailure{error: err, phase: "ADMISSION_ARM"}
+		return directExecStreamAdmissionFailure{error: err, phase: "ADMISSION_ARM"}
 	}
-	commandErr := runner.RunOutput(ctx, output, binary, prepared...)
+	commandErr := run(prepared)
 	if finish != nil {
-		commandContextErr := ctx.Err()
 		if finishErr := finish(ctx, commandErr == nil); finishErr != nil {
 			if commandErr == nil {
-				return directExecOutputAdmissionFailure{error: finishErr, phase: "ADMISSION_CONFIRMATION"}
+				return directExecStreamAdmissionFailure{error: finishErr, phase: "ADMISSION_CONFIRMATION"}
 			}
-			return directExecOutputAdmissionFailure{
+			return directExecStreamAdmissionFailure{
 				error:      errors.Join(commandErr, finishErr),
 				phase:      "ADMISSION_FINALIZATION",
-				commandErr: errors.Join(commandErr, commandContextErr),
+				commandErr: commandErr,
 				finishErr:  finishErr,
 			}
 		}
@@ -182,14 +181,14 @@ func (r *admissionAwareCommandRunner) RunOutput(ctx context.Context, output io.W
 	return commandErr
 }
 
-type directExecOutputAdmissionFailure struct {
+type directExecStreamAdmissionFailure struct {
 	error
 	phase      string
 	commandErr error
 	finishErr  error
 }
 
-func (e directExecOutputAdmissionFailure) Unwrap() error { return e.error }
+func (e directExecStreamAdmissionFailure) Unwrap() error { return e.error }
 
 type observedDirectExecExit struct{ error }
 
@@ -302,11 +301,11 @@ type controlRequest struct {
 type strictControlAck map[string]string
 type observerControlPeer struct {
 	connection *net.UnixConn
-	mu         sync.Mutex
+	turn       chan struct{}
 	closeOnce  sync.Once
 	// normalPeerLockContended and normalPeerLockAcquired are unexported test
 	// synchronization seams. They are nil in production and only observe the
-	// actual ordered-peer mutex acquisition path.
+	// actual ordered-peer acquisition path.
 	normalPeerLockContended func()
 	normalPeerLockAcquired  func()
 }
@@ -321,11 +320,19 @@ func openObserverControlPeer(ctx context.Context, label string) (*observerContro
 	// unixpacket gives the observer one accepted server connection whose FD is
 	// the session's authority-bearing peer identity.  Unlike unixgram sender
 	// addresses, that identity cannot be replaced by another client pathname.
-	connection, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: observerControlEndpoint, Net: "unixpacket"})
+	socket, err := (&net.Dialer{}).DialContext(ctx, "unixpacket", observerControlEndpoint)
 	if err != nil {
+		if cause := ctx.Err(); cause != nil {
+			return nil, cause
+		}
 		return nil, observerFault{reason: "HELPER_UNAVAILABLE"}
 	}
-	return &observerControlPeer{connection: connection}, nil
+	connection, ok := socket.(*net.UnixConn)
+	if !ok {
+		_ = socket.Close()
+		return nil, observerFault{reason: "HELPER_UNAVAILABLE"}
+	}
+	return &observerControlPeer{connection: connection, turn: make(chan struct{}, 1)}, nil
 }
 
 func (p *observerControlPeer) Close() {
@@ -379,7 +386,7 @@ func (p *observerControlPeer) exchangeAckAuthorized(ctx context.Context, request
 	if err := p.lockAuthorizedPeer(ctx, session, poisonAmbiguous); err != nil {
 		return nil, err
 	}
-	defer p.mu.Unlock()
+	defer p.releaseTurn()
 	if session != nil && p.normalPeerLockAcquired != nil {
 		p.normalPeerLockAcquired()
 	}
@@ -437,66 +444,34 @@ func (p *observerControlPeer) exchangeAckAuthorized(ctx context.Context, request
 	return acknowledgement, nil
 }
 
-// lockAuthorizedPeer acquires the persistent normal-operation turn without
-// allowing a caller context deadline to be extended by mutex contention.  The
-// timeout path poisons without the peer lock: INVALIDATE deliberately takes the
-// peer lock only after poisoning, so it cannot be blocked from making the
-// authority decision by an in-flight normal exchange.
+// A release wakes a waiter immediately. Cancellation may race with acquiring
+// the turn, so check it again before any caller can use the connection.
 func (p *observerControlPeer) lockAuthorizedPeer(ctx context.Context, session *observerSecuritySession, poison func(bool)) error {
-	if session == nil {
-		p.mu.Lock()
-		return nil
-	}
-	if p.mu.TryLock() {
-		if err := ctx.Err(); err == nil {
-			return nil
+	select {
+	case p.turn <- struct{}{}:
+	default:
+		if session != nil && p.normalPeerLockContended != nil {
+			p.normalPeerLockContended()
 		}
-		p.mu.Unlock()
-		poison(false)
-		return ctx.Err()
-	}
-	if p.normalPeerLockContended != nil {
-		p.normalPeerLockContended()
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			poison(false)
-			return err
-		}
-		wait := directExecAdmissionPollInterval
-		if deadline, ok := ctx.Deadline(); ok {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				poison(false)
-				return context.DeadlineExceeded
-			}
-			if remaining < wait {
-				wait = remaining
-			}
-		}
-		timer := time.NewTimer(wait)
 		select {
+		case p.turn <- struct{}{}:
 		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			poison(false)
-			return ctx.Err()
-		case <-timer.C:
-		}
-		if p.mu.TryLock() {
-			if err := ctx.Err(); err == nil {
-				return nil
-			}
-			p.mu.Unlock()
 			poison(false)
 			return ctx.Err()
 		}
 	}
+	err := ctx.Err()
+	if deadline, ok := ctx.Deadline(); err == nil && ok && !time.Now().Before(deadline) {
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		p.releaseTurn()
+		poison(false)
+	}
+	return err
 }
+
+func (p *observerControlPeer) releaseTurn() { <-p.turn }
 
 func exactControlAck(acknowledgement strictControlAck, required map[string]string) bool {
 	if len(acknowledgement) != len(required) {
@@ -929,7 +904,7 @@ func finalizeSuccessfulDirectExecAdmission(ctx context.Context, admission direct
 		}
 		return awaitConsumedDirectExecAdmission(ctx, admission)
 	default:
-		return ambiguousDirectExecAdmission(ctx, admission, observerFault{reason: "LIFECYCLE_ERROR"})
+		return ambiguousDirectExecAdmission(admission, observerFault{reason: "LIFECYCLE_ERROR"})
 	}
 }
 
@@ -941,15 +916,15 @@ func finalizeSuccessfulDirectExecAdmission(ctx context.Context, admission direct
 func awaitConsumedDirectExecAdmission(ctx context.Context, admission directExecAdmission) error {
 	for {
 		if err := ctx.Err(); err != nil {
-			return ambiguousDirectExecAdmission(ctx, admission, err)
+			return ambiguousDirectExecAdmission(admission, err)
 		}
 		deadline, hasDeadline := ctx.Deadline()
 		if !hasDeadline {
-			return ambiguousDirectExecAdmission(ctx, admission, observerFault{reason: "LIFECYCLE_ERROR"})
+			return ambiguousDirectExecAdmission(admission, observerFault{reason: "LIFECYCLE_ERROR"})
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return ambiguousDirectExecAdmission(ctx, admission, context.DeadlineExceeded)
+			return ambiguousDirectExecAdmission(admission, context.DeadlineExceeded)
 		}
 		wait := directExecAdmissionPollInterval
 		if remaining < wait {
@@ -964,7 +939,7 @@ func awaitConsumedDirectExecAdmission(ctx context.Context, admission directExecA
 				default:
 				}
 			}
-			return ambiguousDirectExecAdmission(ctx, admission, ctx.Err())
+			return ambiguousDirectExecAdmission(admission, ctx.Err())
 		case <-timer.C:
 		}
 		state, err := directExecAdmissionStatus(ctx, admission)
@@ -975,7 +950,7 @@ func awaitConsumedDirectExecAdmission(ctx context.Context, admission directExecA
 			return completeDirectExecAdmission(ctx, admission)
 		}
 		if state != "pending" {
-			return ambiguousDirectExecAdmission(ctx, admission, observerFault{reason: "LIFECYCLE_ERROR"})
+			return ambiguousDirectExecAdmission(admission, observerFault{reason: "LIFECYCLE_ERROR"})
 		}
 	}
 }
@@ -1120,7 +1095,7 @@ func exchangeDirectExecAdmission(ctx context.Context, operation string, admissio
 		if errors.Is(err, errNormalAuthorityUnavailable) {
 			return nil, observerFault{reason: "LIFECYCLE_ERROR"}
 		}
-		return nil, ambiguousDirectExecAdmission(ctx, admission, err)
+		return nil, ambiguousDirectExecAdmission(admission, err)
 	}
 	return acknowledgement, nil
 }
@@ -1139,12 +1114,10 @@ func exactControlAckExceptStatus(acknowledgement strictControlAck, required map[
 	return true
 }
 
-func ambiguousDirectExecAdmission(ctx context.Context, admission directExecAdmission, cause error) error {
-	cleanupContext := ctx
-	cancel := func() {}
-	if cleanupContext == nil || cleanupContext.Err() != nil {
-		cleanupContext, cancel = context.WithTimeout(context.Background(), directExecAdmissionTimeout)
-	}
+func ambiguousDirectExecAdmission(admission directExecAdmission, cause error) error {
+	// Invalidation resolves an already ambiguous session. Its budget begins
+	// here even when the operation is still live when the exchange starts.
+	cleanupContext, cancel := context.WithTimeout(context.Background(), directExecAdmissionTimeout)
 	defer cancel()
 	cleanup := invalidateObserverSession
 	if admission.lifecycle != nil {

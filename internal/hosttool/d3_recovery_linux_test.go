@@ -3,9 +3,12 @@
 package hosttool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -81,7 +84,7 @@ func TestD3JournalKeepsUncertainStateAcrossRestart(t *testing.T) {
 	if _, err := r.authorize(d3Peer{uid: peer.uid, pid: peer.pid, start: "13"}); err == nil {
 		t.Fatal("reused PID was accepted")
 	}
-	if err := r.dockerRequest(ctx, generation, observationResourceRequest{Operation: "guard-create", Owner: owner}); err != nil {
+	if err := r.grantLaunch(generation, observationResourceRequest{Operation: "guard-create", Owner: owner}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	directory := r.journal.directory
@@ -102,6 +105,130 @@ func TestD3JournalKeepsUncertainStateAcrossRestart(t *testing.T) {
 	}
 }
 
+type d3TestGrantWriter func([]byte) (int, error)
+
+func (w d3TestGrantWriter) Write(body []byte) (int, error) { return w(body) }
+
+func TestD3DeliveredCreateCanComplete(t *testing.T) {
+	r := newD3Fixture(t, &d3TestRunner{})
+	peer := d3Peer{uid: 1000, pid: 30, start: "12"}
+	owner, err := r.acquire(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := observationResourceRequest{Operation: "guard-create", Owner: owner}
+	var wire bytes.Buffer
+	if err := r.grantLaunch(r.generation, request, &wire); err != nil {
+		t.Fatal(err)
+	}
+	var response observationResourceResponse
+	if err := json.Unmarshal(wire.Bytes(), &response); err != nil || !response.OK || r.journal.record.Mutations != 1 {
+		t.Fatalf("invalid durable grant: %v", err)
+	}
+	request.Operation = "guard-created"
+	if err := r.dockerRequest(context.Background(), r.generation, request); err != nil {
+		t.Fatal(err)
+	}
+	r.closeAdmission(peer)
+	if err := r.recover(context.Background(), false); err != nil || r.journal.record != nil {
+		t.Fatalf("confirmed create retained after recovery: %v", err)
+	}
+}
+
+func TestD3CreateGrantDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		write       d3TestGrantWriter
+		wantPending uint32
+	}{
+		{"zero bytes", func([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }, 1},
+		{"partial reply", func([]byte) (int, error) { return 1, io.ErrShortWrite }, 2},
+		{"full reply with error", func(b []byte) (int, error) { return len(b), io.ErrClosedPipe }, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newD3Fixture(t, &d3TestRunner{})
+			peer := d3Peer{uid: 1000, pid: 30, start: "12"}
+			owner, err := r.acquire(peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := observationResourceRequest{Operation: "guard-create", Owner: owner}
+			if err := r.grantLaunch(r.generation, request, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.grantLaunch(r.generation, request, tc.write); !errors.Is(err, errD3Unconfirmed) {
+				t.Fatalf("failed grant returned %v", err)
+			}
+			disk := d3Journal{directory: r.journal.directory}
+			if err := disk.read(); err != nil {
+				t.Fatal(err)
+			}
+			if disk.record == nil || disk.record.Owner != owner || disk.record.Mutations != tc.wantPending {
+				t.Fatalf("expected %d pending creates on disk", tc.wantPending)
+			}
+		})
+	}
+}
+
+func TestD3UnsentCreateGrantRecoveryWriteFailure(t *testing.T) {
+	r := newD3Fixture(t, &d3TestRunner{})
+	peer := d3Peer{uid: 1000, pid: 30, start: "12"}
+	owner, err := r.acquire(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := d3Journal{directory: r.journal.directory}
+	request := observationResourceRequest{Operation: "guard-create", Owner: owner}
+	err = r.grantLaunch(r.generation, request, d3TestGrantWriter(func([]byte) (int, error) {
+		r.journal.directory = filepath.Join(disk.directory, "missing")
+		return 0, io.ErrClosedPipe
+	}))
+	if !errors.Is(err, errD3Unconfirmed) || !r.fault {
+		t.Fatalf("failed recovery write returned %v, fault=%t", err, r.fault)
+	}
+	if err := disk.read(); err != nil || disk.record == nil || disk.record.Mutations != 1 {
+		t.Fatalf("failed recovery write lost the durable reservation: %v", err)
+	}
+}
+
+func TestD3ReleaseDuringCreateGrant(t *testing.T) {
+	r := newD3Fixture(t, &d3TestRunner{})
+	peer := d3Peer{uid: 1000, pid: 30, start: "12"}
+	owner, err := r.acquire(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	started := make(chan struct{})
+	granted := make(chan error, 1)
+	go func() {
+		request := observationResourceRequest{Operation: "guard-create", Owner: owner}
+		granted <- r.grantLaunch(r.generation, request, d3TestGrantWriter(func(b []byte) (int, error) {
+			close(started)
+			return server.Write(b)
+		}))
+	}()
+	<-started
+	released := make(chan error, 1)
+	go func() {
+		r.closeAdmission(peer)
+		released <- r.recover(context.Background(), false)
+	}()
+	// The caller disconnects without reading any part of the create grant.
+	client.Close()
+	if err := <-granted; !errors.Is(err, errD3Unconfirmed) {
+		t.Fatalf("disconnected caller received a grant: %v", err)
+	}
+	if err := <-released; err != nil {
+		t.Fatalf("release retained an unsent grant: %v", err)
+	}
+	if _, err := r.acquire(peer); err != nil {
+		t.Fatalf("next protected execution was blocked: %v", err)
+	}
+}
+
 func TestD3FailedCreateAcknowledgementRemainsUncertain(t *testing.T) {
 	ctx := context.Background()
 	peer := d3Peer{uid: 1000, pid: 31, start: "12"}
@@ -116,7 +243,7 @@ func TestD3FailedCreateAcknowledgementRemainsUncertain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.dockerRequest(ctx, generation, observationResourceRequest{Operation: "guard-create", Owner: owner}); err != nil {
+	if err := r.grantLaunch(generation, observationResourceRequest{Operation: "guard-create", Owner: owner}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	directory := r.journal.directory
@@ -240,7 +367,7 @@ func TestD3ObserverLossRevokesNewDockerRequests(t *testing.T) {
 		t.Fatal("observer loss did not revoke admission")
 	}
 	request := observationResourceRequest{Operation: "guard-create", Owner: owner}
-	if err := r.dockerRequest(ctx, generation, request); !errors.Is(err, errD3Unconfirmed) {
+	if err := r.grantLaunch(generation, request, io.Discard); !errors.Is(err, errD3Unconfirmed) {
 		t.Fatalf("new create after observer loss: %v", err)
 	}
 }
@@ -311,7 +438,7 @@ func TestD3RestartReconcilesOnlyRecordedPolicyRemoval(t *testing.T) {
 				t.Fatal(err)
 			}
 			if scenario == "removal and unknown create" {
-				if err := r.dockerRequest(ctx, generation, observationResourceRequest{Operation: "guard-create", Owner: owner}); err != nil {
+				if err := r.grantLaunch(generation, observationResourceRequest{Operation: "guard-create", Owner: owner}, io.Discard); err != nil {
 					t.Fatal(err)
 				}
 			}
