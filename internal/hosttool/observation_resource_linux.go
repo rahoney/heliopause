@@ -661,7 +661,11 @@ func serveObservationResources(ctx context.Context, config policyServiceConfig, 
 			requestContext, cancel := context.WithTimeout(ctx, requestLimit)
 			defer cancel()
 			var lease ObservationResourceLease
-			if request.Operation == "guard-observer" || request.Operation == "guard-observer-prepare" || request.Operation == "guard-observer-abort" {
+			if request.Operation == "guard-create" || request.Operation == "guard-observer-prepare" {
+				_ = recovery.grantLaunch(generation, request, connection)
+				return
+			}
+			if request.Operation == "guard-observer" || request.Operation == "guard-observer-abort" {
 				err = recovery.recordObserver(ctx, generation, peer, request)
 			} else if strings.HasPrefix(request.Operation, "guard-") && request.ObserverPID == 0 {
 				err = recovery.dockerRequest(requestContext, generation, request)

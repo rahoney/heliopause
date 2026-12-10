@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -55,6 +56,52 @@ func (r *d3Recovery) hold(ctx context.Context, connection *net.UnixConn, reader 
 	}
 }
 
+// The caller may launch an observer or submit a Docker create only after it
+// receives the grant. Order journal changes and the socket write with release.
+func (r *d3Recovery) grantLaunch(generation uint32, request observationResourceRequest, reply io.Writer) error {
+	if request.Role != "" || request.Profile != "" ||
+		request.Transaction != "" || request.Container != "" || request.ObserverPID != 0 {
+		return errD3Unconfirmed
+	}
+	body, err := json.Marshal(observationResourceResponse{OK: true})
+	if err != nil {
+		return err
+	}
+	body = append(body, '\n')
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	previous := r.journal.record
+	if err := r.changeLocked(generation, func(row *d3Record) error {
+		if row.Owner != request.Owner {
+			return errD3Unconfirmed
+		}
+		switch request.Operation {
+		case "guard-observer-prepare":
+			return row.setObserverPending(true)
+		case "guard-create":
+			if row.ObserverPending || r.observerDead || row.Mutations >= 64 {
+				return errD3Unconfirmed
+			}
+			row.Mutations++
+			return nil
+		default:
+			return errD3Unconfirmed
+		}
+	}); err != nil {
+		return err
+	}
+	n, err := reply.Write(body)
+	if n == 0 {
+		// The socket accepted no grant bytes. Undo only this reservation
+		// before release or another request can change the journal.
+		return errors.Join(errD3Unconfirmed, err, r.write(previous))
+	}
+	if n != len(body) || err != nil {
+		return errors.Join(errD3Unconfirmed, err)
+	}
+	return nil
+}
+
 func (r *d3Recovery) dockerRequest(ctx context.Context, generation uint32, request observationResourceRequest) error {
 	if request.Role != "" || request.Profile != "" || request.Transaction != "" {
 		return errD3Unconfirmed
@@ -74,11 +121,6 @@ func (r *d3Recovery) dockerRequest(ctx context.Context, generation uint32, reque
 			return errD3Unconfirmed
 		}
 		switch request.Operation {
-		case "guard-create":
-			if request.Container != "" || row.Mutations >= 64 {
-				return errD3Unconfirmed
-			}
-			row.Mutations++
 		case "guard-created":
 			if request.Container != "" || row.Mutations == 0 {
 				return errD3Unconfirmed

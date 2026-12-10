@@ -64,6 +64,19 @@ func (e *Executor) RecordRecoveryObserver(ctx context.Context, process ObserverP
 	return err
 }
 
+func (row *d3Record) setObserverPending(pending bool) error {
+	if row.Observer != nil || row.ObserverPending == pending {
+		return errD3Unconfirmed
+	}
+	for _, name := range d3ObserverEndpoints {
+		if _, err := os.Lstat(filepath.Join(d3ObserverDirectory, name)); !errors.Is(err, os.ErrNotExist) {
+			return errD3Unconfirmed
+		}
+	}
+	row.ObserverPending = pending
+	return nil
+}
+
 func (r *d3Recovery) recordObserver(ctx context.Context, generation uint32, peer d3Peer, request observationResourceRequest) error {
 	if request.Transaction != "" || request.Container != "" || request.Role != "" || request.Profile != "" {
 		return errD3Unconfirmed
@@ -73,18 +86,11 @@ func (r *d3Recovery) recordObserver(ctx context.Context, generation uint32, peer
 		if row.Owner != request.Owner || row.Observer != nil {
 			return errD3Unconfirmed
 		}
-		if request.Operation == "guard-observer-prepare" || request.Operation == "guard-observer-abort" {
-			preparing := request.Operation == "guard-observer-prepare"
-			if row.ObserverPending == preparing || request.ObserverPID != 0 {
+		if request.Operation == "guard-observer-abort" {
+			if request.ObserverPID != 0 {
 				return errD3Unconfirmed
 			}
-			for _, name := range d3ObserverEndpoints {
-				if _, err := os.Lstat(filepath.Join(d3ObserverDirectory, name)); !errors.Is(err, os.ErrNotExist) {
-					return errD3Unconfirmed
-				}
-			}
-			row.ObserverPending = preparing
-			return nil
+			return row.setObserverPending(false)
 		}
 		if !row.ObserverPending || request.ObserverPID <= 1 {
 			return errD3Unconfirmed
