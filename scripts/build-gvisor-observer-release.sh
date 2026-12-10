@@ -52,11 +52,12 @@ docker run --rm --pull=never --platform linux/amd64 \
   --user "$(id -u):$(id -g)" --env "HOME=$work_root" --env USER=builder \
   --env "EXPECTED_BAZEL_VERSION=$bazel_version" --env "EXPECTED_BAZEL_SHA512=$bazel_sha512" \
   --mount "type=bind,src=$work_root,dst=$work_root" \
+  --mount "type=bind,src=$PWD/tools/gvisor/bazel-downloader.cfg,dst=/etc/haa-bazel-downloader.cfg,readonly" \
   --workdir "$work_root/gvisor" --entrypoint /bin/sh "$builder_ref" -c '
     set -eu
     test "$(/usr/local/bin/bazel --version)" = "bazel $EXPECTED_BAZEL_VERSION"
     test "$(sha512sum /usr/local/bin/bazel | awk "{print \$1}")" = "$EXPECTED_BAZEL_SHA512"
-    /usr/local/bin/bazel build -c opt --jobs=4 --local_ram_resources=8192 //tools/haa_gvisor_observer:haa_gvisor_observer //tools/haa_gvisor_observer:haa_gvisor_observer_latch_test
+    /usr/local/bin/bazel build --downloader_config=/etc/haa-bazel-downloader.cfg -c opt --jobs=4 --local_ram_resources=8192 //tools/haa_gvisor_observer:haa_gvisor_observer //tools/haa_gvisor_observer:haa_gvisor_observer_latch_test
     bazel-bin/tools/haa_gvisor_observer/haa_gvisor_observer_latch_test
   '
 
