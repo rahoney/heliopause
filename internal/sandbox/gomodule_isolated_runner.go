@@ -415,17 +415,19 @@ func classifyGoResolverCommandFailure(ctx context.Context, err error, outputExce
 var errGoResolverOutputLimit = errors.New("go resolver output exceeds bound")
 
 type goResolverBoundedOutput struct {
-	bytes.Buffer
+	buffer   bytes.Buffer
 	limit    int
 	exceeded bool
 }
 
+func (w *goResolverBoundedOutput) Bytes() []byte { return w.buffer.Bytes() }
+
 func (w *goResolverBoundedOutput) Write(body []byte) (int, error) {
-	if len(body) > w.limit-w.Len() {
+	if len(body) > w.limit-w.buffer.Len() {
 		w.exceeded = true
 		return 0, errGoResolverOutputLimit
 	}
-	return w.Buffer.Write(body)
+	return w.buffer.Write(body)
 }
 
 func goResolverCreateArguments(network string, hosts []string) []string {

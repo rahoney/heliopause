@@ -159,7 +159,7 @@ func TestIsolatedGoResolverRejectsAmbientCommandsAndEndpoints(t *testing.T) {
 		}
 	}
 	w := &goResolverBoundedOutput{limit: 4}
-	if _, err := w.Write([]byte("12345")); err == nil || !w.exceeded || w.Len() != 0 {
+	if _, err := w.Write([]byte("12345")); err == nil || !w.exceeded || len(w.Bytes()) != 0 {
 		t.Fatal("excess output accepted")
 	}
 	arguments := strings.Join(goResolverCreateArguments("owned-network", nil), "\n")
@@ -628,5 +628,13 @@ func TestGoResolverCancellationStopsAtCompletionBoundary(t *testing.T) {
 				t.Fatalf("err=%v inputs=%d output_bytes=%d original_controls=%t removals=%d", err, len(runner.inputCalls), len(out), string(got) == mod, policy.remove)
 			}
 		})
+	}
+}
+
+func TestSandboxBoundedStreamsUseTheirWriter(t *testing.T) {
+	for _, stream := range []io.Writer{&goResolverBoundedOutput{limit: 16}, &boundedIntegrationOutput{remaining: 16}} {
+		if _, ok := stream.(io.ReaderFrom); ok {
+			t.Errorf("%T exposes a second stream ingestion method", stream)
+		}
 	}
 }

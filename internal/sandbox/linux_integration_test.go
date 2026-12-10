@@ -550,7 +550,7 @@ func (r integrationRunner) RunDiscard(ctx context.Context, binary string, argume
 	command.Stderr = output
 	err := command.Run()
 	if err != nil {
-		r.t.Logf("discard command failed: %s %q: %v; bounded output=%q", binary, arguments, err, output.String())
+		r.t.Logf("discard command failed: %s %q: %v; bounded output=%q", binary, arguments, err, output.buffer.String())
 	}
 	return err
 }
@@ -565,7 +565,7 @@ func (r integrationRunner) RunBounded(ctx context.Context, binary string, argume
 	command.Stdout = output
 	command.Stderr = output
 	err := command.Run()
-	return append([]byte(nil), output.Bytes()...), err
+	return append([]byte(nil), output.buffer.Bytes()...), err
 }
 
 func (r integrationRunner) RunOutput(ctx context.Context, output io.Writer, binary string, arguments ...string) error {
@@ -579,13 +579,13 @@ func (r integrationRunner) RunOutput(ctx context.Context, output io.Writer, bina
 	command.Stderr = stderr
 	err := command.Run()
 	if err != nil {
-		r.t.Logf("output command failed: %s %q: %v; bounded stderr=%q", binary, arguments, err, stderr.String())
+		r.t.Logf("output command failed: %s %q: %v; bounded stderr=%q", binary, arguments, err, stderr.buffer.String())
 	}
 	return err
 }
 
 type boundedIntegrationOutput struct {
-	bytes.Buffer
+	buffer    bytes.Buffer
 	remaining int
 }
 
@@ -596,7 +596,7 @@ func (b *boundedIntegrationOutput) Write(data []byte) (int, error) {
 		if len(accepted) > b.remaining {
 			accepted = accepted[:b.remaining]
 		}
-		_, _ = b.Buffer.Write(accepted)
+		_, _ = b.buffer.Write(accepted)
 		b.remaining -= len(accepted)
 	}
 	return count, nil

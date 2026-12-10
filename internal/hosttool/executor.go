@@ -298,11 +298,11 @@ func (e *Executor) RunBounded(ctx context.Context, name string, arguments ...str
 	command.Stdout = output
 	command.Stderr = output
 	err = command.Run()
-	return output.Bytes(), err
+	return output.buffer.Bytes(), err
 }
 
 type boundedCommandOutput struct {
-	bytes.Buffer
+	buffer    bytes.Buffer
 	remaining int
 }
 
@@ -313,7 +313,7 @@ func (b *boundedCommandOutput) Write(data []byte) (int, error) {
 		if len(accepted) > b.remaining {
 			accepted = accepted[:b.remaining]
 		}
-		_, _ = b.Buffer.Write(accepted)
+		_, _ = b.buffer.Write(accepted)
 		b.remaining -= len(accepted)
 	}
 	return count, nil
