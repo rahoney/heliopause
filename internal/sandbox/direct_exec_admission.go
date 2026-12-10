@@ -301,11 +301,11 @@ type controlRequest struct {
 type strictControlAck map[string]string
 type observerControlPeer struct {
 	connection *net.UnixConn
-	mu         sync.Mutex
+	turn       chan struct{}
 	closeOnce  sync.Once
 	// normalPeerLockContended and normalPeerLockAcquired are unexported test
 	// synchronization seams. They are nil in production and only observe the
-	// actual ordered-peer mutex acquisition path.
+	// actual ordered-peer acquisition path.
 	normalPeerLockContended func()
 	normalPeerLockAcquired  func()
 }
@@ -320,11 +320,19 @@ func openObserverControlPeer(ctx context.Context, label string) (*observerContro
 	// unixpacket gives the observer one accepted server connection whose FD is
 	// the session's authority-bearing peer identity.  Unlike unixgram sender
 	// addresses, that identity cannot be replaced by another client pathname.
-	connection, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: observerControlEndpoint, Net: "unixpacket"})
+	socket, err := (&net.Dialer{}).DialContext(ctx, "unixpacket", observerControlEndpoint)
 	if err != nil {
+		if cause := ctx.Err(); cause != nil {
+			return nil, cause
+		}
 		return nil, observerFault{reason: "HELPER_UNAVAILABLE"}
 	}
-	return &observerControlPeer{connection: connection}, nil
+	connection, ok := socket.(*net.UnixConn)
+	if !ok {
+		_ = socket.Close()
+		return nil, observerFault{reason: "HELPER_UNAVAILABLE"}
+	}
+	return &observerControlPeer{connection: connection, turn: make(chan struct{}, 1)}, nil
 }
 
 func (p *observerControlPeer) Close() {
@@ -378,7 +386,7 @@ func (p *observerControlPeer) exchangeAckAuthorized(ctx context.Context, request
 	if err := p.lockAuthorizedPeer(ctx, session, poisonAmbiguous); err != nil {
 		return nil, err
 	}
-	defer p.mu.Unlock()
+	defer p.releaseTurn()
 	if session != nil && p.normalPeerLockAcquired != nil {
 		p.normalPeerLockAcquired()
 	}
@@ -436,66 +444,34 @@ func (p *observerControlPeer) exchangeAckAuthorized(ctx context.Context, request
 	return acknowledgement, nil
 }
 
-// lockAuthorizedPeer acquires the persistent normal-operation turn without
-// allowing a caller context deadline to be extended by mutex contention.  The
-// timeout path poisons without the peer lock: INVALIDATE deliberately takes the
-// peer lock only after poisoning, so it cannot be blocked from making the
-// authority decision by an in-flight normal exchange.
+// A release wakes a waiter immediately. Cancellation may race with acquiring
+// the turn, so check it again before any caller can use the connection.
 func (p *observerControlPeer) lockAuthorizedPeer(ctx context.Context, session *observerSecuritySession, poison func(bool)) error {
-	if session == nil && ctx.Done() == nil {
-		p.mu.Lock()
-		return nil
-	}
-	if p.mu.TryLock() {
-		if err := ctx.Err(); err == nil {
-			return nil
+	select {
+	case p.turn <- struct{}{}:
+	default:
+		if session != nil && p.normalPeerLockContended != nil {
+			p.normalPeerLockContended()
 		}
-		p.mu.Unlock()
-		poison(false)
-		return ctx.Err()
-	}
-	if session != nil && p.normalPeerLockContended != nil {
-		p.normalPeerLockContended()
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			poison(false)
-			return err
-		}
-		wait := directExecAdmissionPollInterval
-		if deadline, ok := ctx.Deadline(); ok {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				poison(false)
-				return context.DeadlineExceeded
-			}
-			if remaining < wait {
-				wait = remaining
-			}
-		}
-		timer := time.NewTimer(wait)
 		select {
+		case p.turn <- struct{}{}:
 		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			poison(false)
-			return ctx.Err()
-		case <-timer.C:
-		}
-		if p.mu.TryLock() {
-			if err := ctx.Err(); err == nil {
-				return nil
-			}
-			p.mu.Unlock()
 			poison(false)
 			return ctx.Err()
 		}
 	}
+	err := ctx.Err()
+	if deadline, ok := ctx.Deadline(); err == nil && ok && !time.Now().Before(deadline) {
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		p.releaseTurn()
+		poison(false)
+	}
+	return err
 }
+
+func (p *observerControlPeer) releaseTurn() { <-p.turn }
 
 func exactControlAck(acknowledgement strictControlAck, required map[string]string) bool {
 	if len(acknowledgement) != len(required) {

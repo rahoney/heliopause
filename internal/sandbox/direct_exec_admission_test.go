@@ -1740,13 +1740,13 @@ func TestDirectExecInvalidationOutlivesCallerDeadline(t *testing.T) {
 
 func TestTerminalPeerLockUsesCleanupDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var peer observerControlPeer
-		peer.mu.Lock()
+		peer := observerControlPeer{turn: make(chan struct{}, 1)}
+		peer.turn <- struct{}{}
 		released := make(chan struct{})
 		defer func() { <-released }()
 		go func() {
 			time.Sleep(5 * time.Second)
-			peer.mu.Unlock()
+			peer.releaseTurn()
 			close(released)
 		}()
 		start := time.Now()
@@ -1754,10 +1754,44 @@ func TestTerminalPeerLockUsesCleanupDeadline(t *testing.T) {
 		defer cancel()
 		err := peer.lockAuthorizedPeer(ctx, nil, func(bool) {})
 		if err == nil {
-			peer.mu.Unlock()
+			peer.releaseTurn()
 		}
 		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != directExecAdmissionTimeout {
 			t.Fatalf("contended invalidation lock returned %v after %s", err, time.Since(start))
 		}
 	})
+}
+
+func TestControlPeerWaitResumesWhenPreviousCallReturns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer := observerControlPeer{turn: make(chan struct{}, 1)}
+		peer.turn <- struct{}{}
+		go func() {
+			time.Sleep(3 * time.Millisecond)
+			peer.releaseTurn()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err := peer.lockAuthorizedPeer(ctx, nil, func(bool) {})
+		if err == nil {
+			peer.releaseTurn()
+		}
+		if elapsed := time.Since(start); err != nil || elapsed != 3*time.Millisecond {
+			t.Fatalf("available peer returned after %s: %v", elapsed, err)
+		}
+	})
+}
+
+func TestControlPeerOpenHonorsCallerCancellation(t *testing.T) {
+	withAdmissionControl(t, func(*net.UnixConn, admissionRequest) {})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	peer, err := openObserverControlPeer(ctx, "profile")
+	if peer != nil {
+		peer.Close()
+	}
+	if peer != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled open acquired peer=%t error=%v", peer != nil, err)
+	}
 }
