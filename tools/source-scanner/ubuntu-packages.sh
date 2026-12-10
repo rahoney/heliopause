@@ -12,6 +12,7 @@ source_url="file:$repository/"
 snapshot_url="https://snapshot.ubuntu.com/ubuntu/$snapshot/"
 archive_url=https://archive.ubuntu.com/ubuntu/
 security_url=https://security.ubuntu.com/ubuntu/
+librarian_url=https://launchpadlibrarian.net/
 keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
 suites=(noble noble-updates noble-security)
 cache=$(mktemp -d)
@@ -75,15 +76,31 @@ while IFS= read -r entry; do
     filenames+=("$name") sizes+=("$size") hashes+=("$hash") paths+=("$path")
 done < "$cache/plan"
 
+# Immutable Launchpad file IDs are transport hints for this snapshot. The
+# Ubuntu-signed APT plan remains the authority for package choice and bytes.
+declare -A librarian
+if [[ -f $repository/librarian.tsv ]]; then
+    while read -r hash id extra; do
+        [[ $hash =~ ^[0-9a-f]{64}$ && $id =~ ^[1-9][0-9]*$ && -z $extra ]]
+        librarian[$hash]=$id
+    done < "$repository/librarian.tsv"
+fi
+
 download_missing() {
-    local base=$1 limit=$2 i name
+    local base=$1 limit=$2 i name url id
     local -a downloads=()
     for i in "${!filenames[@]}"; do
         name=${filenames[i]}
         if [[ ! -e $cache/$name && ! -L $cache/$name ]] &&
             ! matches_bytes "$cache/partial/$name" "${sizes[i]}" "${hashes[i]}"; then
             rm -f -- "$cache/partial/$name" || return
-            downloads+=("$base${paths[i]}" "$cache/partial/$name" "SHA256:${hashes[i]}")
+            url="$base${paths[i]}"
+            id=${librarian[${hashes[i]}]-}
+            if [[ $base == "$librarian_url" ]]; then
+                [[ -n $id ]] || continue
+                url="$base$id/${paths[i]##*/}"
+            fi
+            downloads+=("$url" "$cache/partial/$name" "SHA256:${hashes[i]}")
         fi
     done
     if ((${#downloads[@]})); then
@@ -91,9 +108,14 @@ download_missing() {
     fi
 }
 
-if ! download_missing "$archive_url" 180s && ! download_missing "$security_url" 90s; then
-    echo 'Official archives incomplete; acquiring the remaining pinned packages from the snapshot.' >&2
-    download_missing "$snapshot_url" 90s
+if ! download_missing "$archive_url" 180s; then
+    # Some snapshots only have a partial set of Librarian locations. The
+    # following mirror pass also picks up any package without a location.
+    download_missing "$librarian_url" 90s || true
+    if ! download_missing "$security_url" 90s; then
+        echo 'Official archives incomplete; acquiring the remaining pinned packages from the snapshot.' >&2
+        download_missing "$snapshot_url" 90s
+    fi
 fi
 for i in "${!filenames[@]}"; do
     name=${filenames[i]}
