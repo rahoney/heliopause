@@ -915,6 +915,52 @@ func TestOwnerTimeoutCleansUpBeforeLifecycleRelease(t *testing.T) {
 	lifecycle.release()
 }
 
+type elapsedDeadlineContext struct {
+	context.Context
+	instant time.Time
+}
+
+func (c elapsedDeadlineContext) Deadline() (time.Time, bool) { return c.instant, true }
+
+func TestDirectExecInvalidatesAfterElapsedDeadline(t *testing.T) {
+	const id = "0123456789abcdef"
+	var invalidations, stops atomic.Int32
+	withAdmissionControl(t, func(connection *net.UnixConn, request admissionRequest) {
+		var response []byte
+		switch request.Op {
+		case "profile":
+			response = profileACK(request)
+		case "invalidate":
+			invalidations.Add(1)
+			response, _ = json.Marshal(map[string]string{"op": "ack", "ack_op": "invalidate", "status": "invalidated", "container_id": request.ContainerID, "session_generation": request.Generation})
+		default:
+			t.Errorf("unexpected operation %s", request.Op)
+			return
+		}
+		if _, err := connection.Write(response); err != nil {
+			t.Errorf("write mock ACK: %v", err)
+		}
+	})
+	session := registerAdmissionSession(t, id)
+	attachTestFailStop(session, func(context.Context) error { stops.Add(1); return nil })
+	lease, err := acquireDirectExecLifecycle(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.release()
+	ctx := elapsedDeadlineContext{Context: context.Background(), instant: time.Now().Add(-time.Millisecond)}
+	if ctx.Err() != nil {
+		t.Fatal("fixture requires cancellation delivery to remain pending")
+	}
+	failure := ambiguousDirectExecAdmission(ctx, directExecAdmission{containerID: id, generation: session.generation, session: session, lifecycle: lease}, context.DeadlineExceeded)
+	t.Logf("elapsed_absolute_deadline=true context_error_pending=%t invalidate_acks=%d fallbacks=%d session_active=%t deadline_preserved=%t",
+		ctx.Err() == nil, invalidations.Load(), stops.Load(), activeObserverSession(id) == session, errors.Is(failure, context.DeadlineExceeded))
+	if invalidations.Load() != 1 || stops.Load() != 0 || activeObserverSession(id) != nil ||
+		!errors.Is(failure, context.DeadlineExceeded) || !errors.Is(failure, errObserverAuthorityAmbiguous) {
+		t.Fatalf("expired caller deadline changed terminal resolution: %v", failure)
+	}
+}
+
 func TestWaitingLifecycleRevalidatesAfterOwnerPoison(t *testing.T) {
 	withShortAdmissionCompletionTimeout(t)
 	const containerID = "0123456789abcdef"

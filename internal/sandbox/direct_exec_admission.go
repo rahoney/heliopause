@@ -83,17 +83,9 @@ func (r *admissionAwareCommandRunner) RunInput(ctx context.Context, input io.Rea
 	if !ok {
 		return errors.New("sandbox input stream runner is unavailable")
 	}
-	prepared, finish, err := prepareDirectExecAdmission(ctx, binary, arguments)
-	if err != nil {
-		return err
-	}
-	commandErr := runner.RunInput(ctx, input, binary, prepared...)
-	if finish != nil {
-		if finishErr := finish(ctx, commandErr == nil); finishErr != nil {
-			return errors.Join(commandErr, finishErr)
-		}
-	}
-	return commandErr
+	return runDirectExecStream(ctx, binary, arguments, func(prepared []string) error {
+		return runner.RunInput(ctx, input, binary, prepared...)
+	})
 }
 
 // Init attachment is not a direct exec admission. Artifact launches still use
@@ -160,18 +152,26 @@ func (r *admissionAwareCommandRunner) RunOutput(ctx context.Context, output io.W
 	if !ok {
 		return errors.New("sandbox output stream runner is unavailable")
 	}
+	return runDirectExecStream(ctx, binary, arguments, func(prepared []string) error {
+		return runner.RunOutput(ctx, output, binary, prepared...)
+	})
+}
+
+// Stream callers can report whether admission or the command failed without
+// exposing the command's private input, output, or underlying error text.
+func runDirectExecStream(ctx context.Context, binary string, arguments []string, run func([]string) error) error {
 	prepared, finish, err := prepareDirectExecAdmission(ctx, binary, arguments)
 	if err != nil {
-		return directExecOutputAdmissionFailure{error: err, phase: "ADMISSION_ARM"}
+		return directExecStreamAdmissionFailure{error: err, phase: "ADMISSION_ARM"}
 	}
-	commandErr := runner.RunOutput(ctx, output, binary, prepared...)
+	commandErr := run(prepared)
 	if finish != nil {
 		commandContextErr := ctx.Err()
 		if finishErr := finish(ctx, commandErr == nil); finishErr != nil {
 			if commandErr == nil {
-				return directExecOutputAdmissionFailure{error: finishErr, phase: "ADMISSION_CONFIRMATION"}
+				return directExecStreamAdmissionFailure{error: finishErr, phase: "ADMISSION_CONFIRMATION"}
 			}
-			return directExecOutputAdmissionFailure{
+			return directExecStreamAdmissionFailure{
 				error:      errors.Join(commandErr, finishErr),
 				phase:      "ADMISSION_FINALIZATION",
 				commandErr: errors.Join(commandErr, commandContextErr),
@@ -182,14 +182,14 @@ func (r *admissionAwareCommandRunner) RunOutput(ctx context.Context, output io.W
 	return commandErr
 }
 
-type directExecOutputAdmissionFailure struct {
+type directExecStreamAdmissionFailure struct {
 	error
 	phase      string
 	commandErr error
 	finishErr  error
 }
 
-func (e directExecOutputAdmissionFailure) Unwrap() error { return e.error }
+func (e directExecStreamAdmissionFailure) Unwrap() error { return e.error }
 
 type observedDirectExecExit struct{ error }
 
@@ -1141,6 +1141,12 @@ func exactControlAckExceptStatus(acknowledgement strictControlAck, required map[
 
 func ambiguousDirectExecAdmission(ctx context.Context, admission directExecAdmission, cause error) error {
 	cleanupContext := ctx
+	// The socket uses the absolute deadline even if cancellation is still being delivered.
+	if cleanupContext != nil {
+		if deadline, ok := cleanupContext.Deadline(); ok && !time.Now().Before(deadline) {
+			cleanupContext = nil
+		}
+	}
 	cancel := func() {}
 	if cleanupContext == nil || cleanupContext.Err() != nil {
 		cleanupContext, cancel = context.WithTimeout(context.Background(), directExecAdmissionTimeout)

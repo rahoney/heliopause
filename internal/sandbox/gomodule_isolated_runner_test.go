@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	artifactgomodule "github.com/rahoney/heliopause/internal/artifact/gomodule"
 )
@@ -20,6 +23,17 @@ type goResolverTestRunner struct {
 	outputQueue      [][]byte
 	outputError      error
 	outputErrorAfter int
+	controlError     error
+}
+
+func (r *goResolverTestRunner) RunInput(ctx context.Context, input io.Reader, binary string, arguments ...string) error {
+	if err := r.recordingRunner.RunInput(ctx, input, binary, arguments...); err != nil {
+		return err
+	}
+	if strings.HasSuffix(arguments[len(arguments)-1], "cat > "+goResolverGuestProject+"/go.sum") {
+		return r.controlError
+	}
+	return nil
 }
 
 func (r *goResolverTestRunner) RunOutput(_ context.Context, writer io.Writer, binary string, arguments ...string) error {
@@ -212,6 +226,152 @@ func TestGoModuleRunnerFailureRetainsOnlyTrustedDiagnostics(t *testing.T) {
 	untrusted := goModuleRunnerFailure("go module download failed", raw)
 	if untrusted.Error() != "go module download failed" || errors.Is(untrusted, raw) {
 		t.Fatal("Host/stub error acquired a trusted diagnostic channel")
+	}
+}
+
+func TestIsolatedGoResolverRetainsControlInputFailure(t *testing.T) {
+	mod := []byte("module example.com/project\n\ngo 1.26\n")
+	workspace, cleanup, err := privateGoProjectWorkspace(mod, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	env, cleanupEnv, err := privateGoResolverEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanupEnv()
+	const privateError = "private stdin diagnostics"
+	runner := &goResolverTestRunner{
+		recordingRunner: recordingRunner{responses: [][]byte{[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil, nil}},
+		outputQueue:     [][]byte{[]byte("go version go" + PinnedGoRuntime().GoVersion + " linux/amd64\n")},
+		controlError:    errors.Join(context.DeadlineExceeded, errors.New(privateError)),
+	}
+	trace := &traceReader{err: observerFault{reason: "PROFILE_LOOKUP_FAILURE", site: "PROFILE_LOOKUP"}}
+	policy := &recordingResolverPolicyService{}
+	isolated, err := newIsolatedGoModuleRunner(runner, goResolverTestEndpoints{}, &recordingObserver{reader: trace}, availableGoProbe, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := isolated.RunGo(context.Background(), workspace, env, "mod", "download", "-json", "all")
+	controls, readErr := readGoFrozenControls(workspace)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	modAfter, sumAfter, readErr := goFrozenControlBodies(controls)
+	if len(runner.inputCalls) != 3 || len(output) != 0 || policy.remove != 1 || readErr != nil || string(modAfter) != string(mod) || len(sumAfter) != 0 {
+		t.Fatalf("failed input changed resolver output, controls, or cleanup: %v", err)
+	}
+	err = goModuleRunnerFailure("go module download failed", err)
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), privateError) {
+		t.Fatalf("original input error was lost or leaked: %v", err)
+	}
+	for _, field := range []string{"phase=CONTROLS", "input=go.sum", "command_error=DEADLINE_EXCEEDED", "control_elapsed_us=", "reason=PROFILE_LOOKUP_FAILURE"} {
+		if !strings.Contains(err.Error(), field) {
+			t.Fatalf("missing %s: %v", field, err)
+		}
+	}
+	if strings.Contains(err.Error(), "control_remaining_us_at_start=") {
+		t.Fatalf("reported a deadline for a context without one: %v", err)
+	}
+}
+
+type goResolverControlClockRunner struct {
+	goResolverTestRunner
+	toolchainDelay  time.Duration
+	failImmediately bool
+}
+
+func (r *goResolverControlClockRunner) RunOutput(ctx context.Context, out io.Writer, binary string, args ...string) error {
+	if args[len(args)-1] == "version" {
+		time.Sleep(r.toolchainDelay)
+	}
+	return r.goResolverTestRunner.RunOutput(ctx, out, binary, args...)
+}
+
+func (r *goResolverControlClockRunner) RunInput(ctx context.Context, in io.Reader, binary string, args ...string) error {
+	if strings.HasSuffix(args[len(args)-1], "cat > "+goResolverGuestProject+"/go.sum") {
+		if r.failImmediately {
+			return errors.New("private input failure")
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return r.goResolverTestRunner.RunInput(ctx, in, binary, args...)
+}
+
+const goResolverTestCleanupDelay = 350 * time.Millisecond
+
+func (r *goResolverControlClockRunner) Output(ctx context.Context, binary string, args ...string) ([]byte, error) {
+	if len(args) > 1 && args[0] == "rm" && args[1] == "--force" {
+		time.Sleep(goResolverTestCleanupDelay)
+	}
+	return r.recordingRunner.Output(ctx, binary, args...)
+}
+
+func TestIsolatedGoResolverReportsFailedControlTimingBeforeCleanup(t *testing.T) {
+	const deadline = 8 * time.Minute
+	for _, tc := range []struct {
+		name            string
+		toolchainDelay  time.Duration
+		failImmediately bool
+		wantElapsed     time.Duration
+	}{
+		{name: "control consumes the deadline", wantElapsed: deadline},
+		{name: "toolchain consumes most of the deadline", toolchainDelay: deadline - time.Second, wantElapsed: time.Second},
+		{name: "cleanup follows immediate control failure", failImmediately: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace, cleanup, err := privateGoProjectWorkspace([]byte("module example.com/project\n\ngo 1.26\n"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			env, cleanupEnv, err := privateGoResolverEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanupEnv()
+
+			synctest.Test(t, func(t *testing.T) {
+				runner := &goResolverControlClockRunner{
+					goResolverTestRunner: goResolverTestRunner{
+						recordingRunner: recordingRunner{responses: [][]byte{[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil, nil}},
+						outputQueue:     [][]byte{[]byte("go version go" + PinnedGoRuntime().GoVersion + " linux/amd64\n")},
+					},
+					toolchainDelay:  tc.toolchainDelay,
+					failImmediately: tc.failImmediately,
+				}
+				trace := &traceReader{err: observerFault{reason: "PROFILE_LOOKUP_FAILURE", site: "PROFILE_LOOKUP"}}
+				policy := &recordingResolverPolicyService{}
+				isolated, err := newIsolatedGoModuleRunner(runner, goResolverTestEndpoints{}, &recordingObserver{reader: trace}, availableGoProbe, policy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				ctx, cancel := context.WithTimeout(context.Background(), deadline)
+				defer cancel()
+				out, err := isolated.RunGo(ctx, workspace, env, "mod", "download", "-json", "all")
+				if err == nil || len(out) != 0 || policy.remove != 1 {
+					t.Fatalf("output=%q error=%v network removals=%d", out, err, policy.remove)
+				}
+				wantTotal := tc.toolchainDelay + tc.wantElapsed + goResolverTestCleanupDelay
+				if got := time.Since(start); got != wantTotal {
+					t.Fatalf("elapsed with cleanup = %s, want %s", got, wantTotal)
+				}
+				report := goModuleRunnerFailure("go module download failed", err).Error()
+				for _, field := range []string{
+					"phase=CONTROLS input=go.sum",
+					fmt.Sprintf("control_elapsed_us=%d ", tc.wantElapsed.Microseconds()),
+					fmt.Sprintf("control_remaining_us_at_start=%d ", (deadline - tc.toolchainDelay).Microseconds()),
+					"reason=PROFILE_LOOKUP_FAILURE",
+				} {
+					if !strings.Contains(report, field) {
+						t.Errorf("missing %q in %q", field, report)
+					}
+				}
+			})
+		})
 	}
 }
 

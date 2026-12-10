@@ -82,6 +82,13 @@ func TestDirectExecFinisherPreservesNativeFailure(t *testing.T) {
 				if errors.Is(resultErr, errDirectExecNotStarted) != !consumed {
 					t.Fatal("native error preservation changed admission uncertainty", resultErr)
 				}
+				if !consumed && (method == "RunInput" || method == "RunOutput") {
+					var diagnostic directExecStreamAdmissionFailure
+					if !errors.As(resultErr, &diagnostic) || diagnostic.phase != "ADMISSION_FINALIZATION" ||
+						!errors.Is(diagnostic.commandErr, nativeErr) || !errors.Is(diagnostic.finishErr, errDirectExecNotStarted) {
+						t.Fatal("stream failure lost the distinction between the command and admission finalization", resultErr)
+					}
+				}
 				if method == "Output" || method == "RunBounded" || method == "RunOutput" {
 					if !bytes.Equal(output, underlying.prefix) {
 						t.Fatal("first-error preservation discarded partial private output")

@@ -40,13 +40,16 @@ type IsolatedGoModuleRunner struct {
 // wrappers may retain its bounded diagnostics without trusting arbitrary
 // errors from a Host/stub runner or exposing command stderr.
 type isolatedGoResolverFailure struct {
-	cause          error
-	phase          string
-	commandFailure goResolverOutputFailure
-	diagnostic     TraceDiagnostic
+	cause                   error
+	phase                   string
+	controlFile             string
+	controlElapsed          time.Duration
+	controlRemainingAtStart *time.Duration
+	commandFailure          goResolverCommandFailure
+	diagnostic              TraceDiagnostic
 }
 
-type goResolverOutputFailure struct {
+type goResolverCommandFailure struct {
 	reason          string
 	admission       string
 	admissionReason string
@@ -54,8 +57,8 @@ type goResolverOutputFailure struct {
 
 func (e *isolatedGoResolverFailure) Error() string {
 	message := "isolated go resolver failed: phase=" + e.phase
-	if e.diagnostic.Reason != "" {
-		message += " " + e.diagnostic.String()
+	if e.controlFile != "" {
+		message += " input=" + e.controlFile
 	}
 	if e.commandFailure.reason != "" {
 		message += " command_error=" + e.commandFailure.reason
@@ -65,6 +68,15 @@ func (e *isolatedGoResolverFailure) Error() string {
 	}
 	if e.commandFailure.admissionReason != "" {
 		message += " admission_reason=" + e.commandFailure.admissionReason
+	}
+	if e.controlFile != "" {
+		message += fmt.Sprintf(" control_elapsed_us=%d", e.controlElapsed.Microseconds())
+		if e.controlRemainingAtStart != nil {
+			message += fmt.Sprintf(" control_remaining_us_at_start=%d", e.controlRemainingAtStart.Microseconds())
+		}
+	}
+	if e.diagnostic.Reason != "" {
+		message += " " + e.diagnostic.String()
 	}
 	return message
 }
@@ -170,7 +182,10 @@ func (r *IsolatedGoModuleRunner) runGo(ctx context.Context, workspace string, en
 	var trace TraceReader
 	var selectedMod, selectedSum []byte
 	var firstDiagnostic TraceDiagnostic
-	var commandFailure goResolverOutputFailure
+	var commandFailure goResolverCommandFailure
+	var failedControlFile string
+	var controlElapsed time.Duration
+	var controlRemainingAtStart *time.Duration
 	phase := "CREATE"
 	defer func() {
 		primaryFailed := resultErr != nil
@@ -213,7 +228,15 @@ func (r *IsolatedGoModuleRunner) runGo(ctx context.Context, workspace string, en
 		}
 		if resultErr != nil {
 			output = nil
-			resultErr = &isolatedGoResolverFailure{cause: resultErr, phase: phase, commandFailure: commandFailure, diagnostic: firstDiagnostic}
+			resultErr = &isolatedGoResolverFailure{
+				cause:                   resultErr,
+				phase:                   phase,
+				controlFile:             failedControlFile,
+				controlElapsed:          controlElapsed,
+				controlRemainingAtStart: controlRemainingAtStart,
+				commandFailure:          commandFailure,
+				diagnostic:              firstDiagnostic,
+			}
 		}
 	}()
 	created, err := r.runner.Output(ctx, "docker", goResolverCreateArguments(network, hosts)...)
@@ -244,7 +267,8 @@ func (r *IsolatedGoModuleRunner) runGo(ctx context.Context, workspace string, en
 	input := r.runner.(inputCommandRunner)
 	phase = "CONFIG"
 	if err := input.RunInput(ctx, strings.NewReader("off\n"), "docker", boundaryInputExecArguments(containerID, boundaryLaunchMode, "/bin/sh", "-ceu", "umask 077; mkdir -p /tmp/.config/go/telemetry; cat > /tmp/.config/go/telemetry/mode")...); err != nil {
-		return nil, errors.New("initialize go resolver configuration failed")
+		commandFailure = classifyGoResolverCommandFailure(ctx, err, false)
+		return nil, errors.Join(err, ctx.Err())
 	}
 	phase = "TOOLCHAIN_QUERY"
 	version, commandFailure := r.boundedOutput(ctx, containerID, goResolverBinary, "version")
@@ -262,8 +286,16 @@ func (r *IsolatedGoModuleRunner) runGo(ctx context.Context, workspace string, en
 		body []byte
 	}{{"go.mod", beforeMod}, {"go.sum", beforeSum}} {
 		command := "umask 077; mkdir -p " + goResolverGuestProject + "; cat > " + goResolverGuestProject + "/" + control.name
+		started := time.Now()
 		if err := input.RunInput(ctx, bytes.NewReader(control.body), "docker", boundaryInputExecArguments(containerID, boundaryLaunchMode, "/bin/sh", "-ceu", command)...); err != nil {
-			return nil, errors.New("copy go resolver control failed")
+			failedControlFile = control.name
+			controlElapsed = time.Since(started)
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining := deadline.Sub(started)
+				controlRemainingAtStart = &remaining
+			}
+			commandFailure = classifyGoResolverCommandFailure(ctx, err, false)
+			return nil, errors.Join(err, ctx.Err())
 		}
 	}
 	if source != nil {
@@ -273,7 +305,8 @@ func (r *IsolatedGoModuleRunner) runGo(ctx context.Context, workspace string, en
 			return nil, err
 		}
 		if err := input.RunInput(ctx, bytes.NewReader(archive), "docker", boundaryInputExecArguments(containerID, boundaryLaunchMode, "/bin/sh", "-ceu", "tar -xf - -C "+goResolverGuestProject)...); err != nil {
-			return nil, errors.New("copy Go tidy frozen source failed")
+			commandFailure = classifyGoResolverCommandFailure(ctx, err, false)
+			return nil, errors.Join(err, ctx.Err())
 		}
 	}
 
@@ -312,20 +345,24 @@ func validGoResolverCommand(arguments []string) bool {
 
 // Return only fixed diagnostic codes. The output and native error are private
 // until the resolver command and its observer have both succeeded.
-func (r *IsolatedGoModuleRunner) boundedOutput(ctx context.Context, containerID string, command ...string) ([]byte, goResolverOutputFailure) {
+func (r *IsolatedGoModuleRunner) boundedOutput(ctx context.Context, containerID string, command ...string) ([]byte, goResolverCommandFailure) {
 	writer := &goResolverBoundedOutput{limit: goResolverOutputLimit}
 	runner := r.runner.(interface {
 		RunOutput(context.Context, io.Writer, string, ...string) error
 	})
 	err := runner.RunOutput(ctx, writer, "docker", boundaryExecArguments(containerID, boundaryLaunchMode, command...)...)
 	if err == nil && !writer.exceeded {
-		return append([]byte(nil), writer.Bytes()...), goResolverOutputFailure{}
+		return append([]byte(nil), writer.Bytes()...), goResolverCommandFailure{}
 	}
-	var failure goResolverOutputFailure
-	var admission directExecOutputAdmissionFailure
+	return nil, classifyGoResolverCommandFailure(ctx, err, writer.exceeded)
+}
+
+func classifyGoResolverCommandFailure(ctx context.Context, err error, outputExceeded bool) goResolverCommandFailure {
+	var failure goResolverCommandFailure
+	var admission directExecStreamAdmissionFailure
 	if errors.As(err, &admission) {
-		if admission.commandErr == nil && !writer.exceeded {
-			return nil, goResolverOutputFailure{reason: admission.phase}
+		if admission.commandErr == nil && !outputExceeded {
+			return goResolverCommandFailure{reason: admission.phase}
 		}
 		failure.admission = admission.phase
 		if admission.finishErr != nil {
@@ -335,12 +372,12 @@ func (r *IsolatedGoModuleRunner) boundedOutput(ctx context.Context, containerID 
 	} else {
 		err = errors.Join(err, ctx.Err())
 	}
-	if writer.exceeded {
+	if outputExceeded {
 		failure.reason = "OUTPUT_LIMIT"
 	} else {
 		failure.reason = pythonCommandErrorReason(err)
 	}
-	return nil, failure
+	return failure
 }
 
 type goResolverBoundedOutput struct {
