@@ -3,7 +3,7 @@
 package runtimeidentity
 
 const (
-	RuntimeLockSHA256            = "2652e747e4da04054c19c219c03aad4f60aa78d194a07ce52da2849bb3b2a761"
+	RuntimeLockSHA256            = "f907826dbd8f38d63712fcd8bb284e373b55bea90318a1c9a4a7cf874b297a1a"
 	GVisorRelease                = "release-20260907.0"
 	GVisorCommit                 = "7c6199801fd233d6d55309af4645d4746a077de7"
 	GVisorSourceRepository       = "https://github.com/google/gvisor.git"
@@ -71,8 +71,8 @@ const (
 	PythonResolverBaseConfig     = "sha256:96c10b1906ce7ac6bdce9f94228a5730f200e571e7d1e158dd91945c85df6715"
 	PythonResolverLayerDiffID    = "sha256:5cbe5e96717cbfe0195160973da21888b731e46f5fa381cd1251f193ba564e13"
 	PythonResolverImageConfig    = "sha256:a03f53c03920da6ac608b64758c5e7db3bc87647bed96f8ce1c425363cf633c8"
-	GoImageReference             = "golang:1.27.4-bookworm@sha256:fb7cceb528b47141eccd9b60bf3cbd27d5ef5f8cf5b7d338bec866da495b50dc"
-	GoVersion                    = "1.27.4"
+	GoImageReference             = "golang:1.27.5-bookworm@sha256:98a349c745bacbe5a9d82c4bdf1547eae9ce476a7e40a950b9b3fde86dc958f4"
+	GoVersion                    = "1.27.5"
 	GoArchitecture               = "amd64"
 	RustImageReference           = "rust:1.99.0-bookworm@sha256:59037199c44290f2befcdd58dcc540164763fc296950255aaefeef096a1866b0"
 	RustVersion                  = "1.99.0"
