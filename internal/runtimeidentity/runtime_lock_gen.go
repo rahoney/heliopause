@@ -3,7 +3,7 @@
 package runtimeidentity
 
 const (
-	RuntimeLockSHA256            = "2652e747e4da04054c19c219c03aad4f60aa78d194a07ce52da2849bb3b2a761"
+	RuntimeLockSHA256            = "9eb0e5487be40cfcef034eda8abd5d45788a21cf2654f42dd39909ce08f8a8f0"
 	GVisorRelease                = "release-20260907.0"
 	GVisorCommit                 = "7c6199801fd233d6d55309af4645d4746a077de7"
 	GVisorSourceRepository       = "https://github.com/google/gvisor.git"
@@ -71,8 +71,8 @@ const (
 	PythonResolverBaseConfig     = "sha256:96c10b1906ce7ac6bdce9f94228a5730f200e571e7d1e158dd91945c85df6715"
 	PythonResolverLayerDiffID    = "sha256:5cbe5e96717cbfe0195160973da21888b731e46f5fa381cd1251f193ba564e13"
 	PythonResolverImageConfig    = "sha256:a03f53c03920da6ac608b64758c5e7db3bc87647bed96f8ce1c425363cf633c8"
-	GoImageReference             = "golang:1.27.4-bookworm@sha256:fb7cceb528b47141eccd9b60bf3cbd27d5ef5f8cf5b7d338bec866da495b50dc"
-	GoVersion                    = "1.27.4"
+	GoImageReference             = "golang:1.27.5-bookworm@sha256:98a349c745bacbe5a9d82c4bdf1547eae9ce476a7e40a950b9b3fde86dc958f4"
+	GoVersion                    = "1.27.5"
 	GoArchitecture               = "amd64"
 	RustImageReference           = "rust:1.99.0-bookworm@sha256:59037199c44290f2befcdd58dcc540164763fc296950255aaefeef096a1866b0"
 	RustVersion                  = "1.99.0"
@@ -115,10 +115,10 @@ type GVisorBundleMemberLock struct {
 }
 
 var GVisorRuntimeBundleMembers = []GVisorBundleMemberLock{
-	{Path: "containerd-shim-runsc-v1", Size: 43893073, SHA512: "f6ab2cdaed77e32d536c8acf7ac92e60bf9b6ec7bde4d2a447ff5525b42c4d2be8586ebd0ef3e6b879612cdfc0222c836b39c184f5298a6f87b5deff6510eb79"},
-	{Path: "gvisor-bin/checkpointgofer", Size: 68280885, SHA512: "922e2ecc3a95666273fa2b58a2c1b238d260560cb2ab73c240977be1810c3774a05bef104c04268bfb6626333767f44d274dc33431983b0839bd6375955e3713"},
+	{Path: "containerd-shim-runsc-v1", Size: 43904646, SHA512: "2f213263bd8df47fa0a6c76ab3379f6235c1e575653d58a6929f90b353b59340981d615d8a05a211b6e18beeceffd330f96179cd310e576aab5f46b1660743ea"},
+	{Path: "gvisor-bin/checkpointgofer", Size: 68307234, SHA512: "a30e217760ea17cb10c0d465f927468c3fa38396fd199a7f1c909e764c62173ad3fea5dc5169798f2059bb28cae33f58f91fca39f21396c5be5d105e6c63c3cb"},
 	{Path: "gvisor-bin/gvisor-sentry-prewarmer", Size: 1416, SHA512: "f0c131766303ca4733a4e42bd171d8ddf42a0a0087564605b3207b0f4c148d9ff355bad25e27d388c7c9cf06265160b3a02047ec195c035d9e8f428d8f608ce6"},
-	{Path: "gvisor-bin/gvisor_sentry", Size: 51953640, SHA512: "a841910230eaa5356790bdfe41fbed0a1866bf3d99c0e0382804ba13fd3b9695fe750e434c9c79fb6e79822ebf20026f1cfe94da6c0775e50b02621597ff3097"},
-	{Path: "gvisor-bin/runsc-metric-server", Size: 53412278, SHA512: "72b8f5251bb0c637f36ed4247ccff25f782df4f4d73c6aa6db0c0125773db3834cc9c4f99f16be37ef40f8798f11c2f61c9e27f8460b3494a5825af1ddaed311"},
-	{Path: "runsc", Size: 111029504, SHA512: "9403ff9c895af4357e62d55649403e1d622aea46627f524e2eed2b7ce8e4a9c2332f53304965f2c84895dcdab572b83e6bb2e97897eef3d2bc552cdfee9466d6"},
+	{Path: "gvisor-bin/gvisor_sentry", Size: 51957819, SHA512: "47a0e3d0acd5566b37ff304c3c3d7ae12e78683bc442ad82d08a8c8c4976a891da0d39ee79794e30e666c05f555c740f18c42d379056f131423edf54dd9b9d6b"},
+	{Path: "gvisor-bin/runsc-metric-server", Size: 53446482, SHA512: "7a4697bd790995452efb3913b9f4db1b1f5bdaa86772bbe9edcb6da14b5143ac4af5e0c997935ebe15407b50982f6329fc356002704e1f01554027832f388032"},
+	{Path: "runsc", Size: 111063427, SHA512: "1b0c37bf9e9babfe68337407c637f0d9fe36671b06725f62ebaa9f3748f98f5275a9396e5e9a20d69265cdbfbc78a751bb5b81bf38fd91385e7bc1dace97ee6a"},
 }

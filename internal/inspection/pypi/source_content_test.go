@@ -71,6 +71,44 @@ func TestPythonSourceReportBindsOriginalBytes(t *testing.T) {
 	}
 }
 
+func TestPythonSourceReportVerifiesEachRuleAndBindsItsEvidence(t *testing.T) {
+	const run = "run_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	subject := strings.Repeat("a", 64)
+	body := []byte("fixture bytes")
+	file := artifactpypi.PythonSourceFile{Path: "sample.py", Body: body, SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+	report := pythonReport(run, subject, file.Path, body)
+	find := func(rule string, start, end int) sourcewire.Finding {
+		f := sourcewire.Finding{Rule: rule}
+		f.Bytes.Start, f.Bytes.End = start, end
+		return f
+	}
+	verify := func() (int, string, string) {
+		return verifyPythonSourceReport(pythonReportBytes(t, report), run, subject, []artifactpypi.PythonSourceFile{file})
+	}
+	rows := []sourcewire.Finding{find(pythonSourceRule, 0, 1), find("PYTHON_ENVIRONMENT_POST", 0, 2), find(pythonSourceRule, 2, 3), find("PYTHON_REMOTE_TEXT_EXECUTION", 3, 4), find("PYTHON_SERVICE_ENABLE", 4, 5)}
+	report.Members[0].Findings = rows
+	count, details, limit := verify()
+	if count != len(rows) || limit != "" || !strings.Contains(details, pythonSourceRule+" v1 (medium), 2 matches") {
+		t.Fatalf("unexpected multi-rule result: %d %q %q", count, details, limit)
+	}
+	for _, row := range rows {
+		if !strings.Contains(details, row.Rule+" v1") {
+			t.Fatalf("missing rule %q in %s", row.Rule, details)
+		}
+	}
+	for _, bad := range [][]sourcewire.Finding{{rows[0], rows[0]}, {rows[1], rows[0]}, {rows[1], find("untrusted", 2, 3)}} {
+		report.Members[0].Findings = bad
+		if _, _, reason := verify(); reason != "S04_SOURCE_REPORT_INVALID" {
+			t.Fatalf("accepted invalid rows: %+v", bad)
+		}
+	}
+	report.Profile = strings.Replace(pythonSourceProfile, "rules-v2", "rules-v1", 1)
+	report.Members[0].Findings = []sourcewire.Finding{}
+	if _, _, reason := verify(); reason != "S04_SOURCE_REPORT_INVALID" {
+		t.Fatal("old clean report satisfied new profile")
+	}
+}
+
 func TestRequiredPythonSourceCheckPrecedesWheelExecution(t *testing.T) {
 	const member, source = "example/__init__.py", "pass\n"
 	for _, tc := range []struct {
@@ -80,6 +118,7 @@ func TestRequiredPythonSourceCheckPrecedesWheelExecution(t *testing.T) {
 	}{
 		{"clean", "", domain.ExecutionCompleted, false},
 		{"finding", "", domain.ExecutionCompleted, true},
+		{"new rule", "", domain.ExecutionCompleted, true},
 		{"syntax", "S04_SOURCE_PARSE_INCOMPLETE", domain.ExecutionIncomplete, false},
 		{"encoding", "S04_SOURCE_ENCODING_INCOMPLETE", domain.ExecutionIncomplete, false},
 		{"forged", "S04_SOURCE_REPORT_INVALID", domain.ExecutionIncomplete, false},
@@ -119,8 +158,11 @@ func TestRequiredPythonSourceCheckPrecedesWheelExecution(t *testing.T) {
 					report.Members[0].Status = sourcewire.ParseIncomplete
 				case "encoding":
 					report.Members[0].Status = sourcewire.EncodingIncomplete
-				case "finding":
+				case "finding", "new rule":
 					finding := sourcewire.Finding{Rule: pythonSourceRule}
+					if tc.name == "new rule" {
+						finding.Rule = "PYTHON_ENVIRONMENT_POST"
+					}
 					finding.Bytes.End = 4
 					report.Members[0].Findings = append(report.Members[0].Findings, finding)
 				case "forged":
