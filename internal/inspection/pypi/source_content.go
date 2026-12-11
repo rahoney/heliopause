@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -17,10 +18,24 @@ import (
 )
 
 const (
-	pythonSourceProfile = "python-source-rules-v1/ast-grep-0.51.3/python-grammar-1"
+	pythonSourceProfile = "python-source-rules-v2/ast-grep-0.51.3/python-grammar-1"
 	pythonSourceRule    = "PYTHON_DECODE_TO_EVALUATION"
 	pythonSourceCheck   = "pypi-source-content"
 )
+
+// Severity is assigned by the inspector, never by scanner output. Changing the
+// set or interpretation of rules requires a new pythonSourceProfile.
+type pythonSourceRuleDefinition struct {
+	id, severity string
+	version      int
+}
+
+var pythonSourceRules = [...]pythonSourceRuleDefinition{
+	{pythonSourceRule, "medium", 1},
+	{"PYTHON_ENVIRONMENT_POST", "high", 1},
+	{"PYTHON_REMOTE_TEXT_EXECUTION", "high", 1},
+	{"PYTHON_SERVICE_ENABLE", "medium", 1},
+}
 
 type pythonSourceInspection struct {
 	scan    func(context.Context, io.Reader) ([]byte, error)
@@ -89,13 +104,13 @@ func (i *StaticInspector) inspectSourceContent(ctx context.Context, artifact dom
 	if err != nil || ctx.Err() != nil || end.Len() != 0 {
 		return i.source.report(artifact, domain.ExecutionIncomplete, "S04_SOURCE_EXECUTION_INCOMPLETE", "Protected Python source inspection did not finish with verified observation.", "")
 	}
-	count, first, limitation := verifyPythonSourceReport(output, run, subject, files)
+	count, locations, limitation := verifyPythonSourceReport(output, run, subject, files)
 	if limitation != "" {
 		summary := fmt.Sprintf("Protected Python source inspection is incomplete. Verified rule locations: %d.", count)
-		return i.source.report(artifact, domain.ExecutionIncomplete, limitation, summary, first)
+		return i.source.report(artifact, domain.ExecutionIncomplete, limitation, summary, locations)
 	}
 	summary := fmt.Sprintf("Python source profile checked %d .py members. Rule locations measured: %d.", len(files), count)
-	return i.source.report(artifact, domain.ExecutionCompleted, "", summary, first)
+	return i.source.report(artifact, domain.ExecutionCompleted, "", summary, locations)
 }
 
 func verifyPythonSourceReport(output []byte, run, subject string, files []artifactpypi.PythonSourceFile) (int, string, string) {
@@ -104,7 +119,9 @@ func verifyPythonSourceReport(output []byte, run, subject string, files []artifa
 	if err != nil {
 		return 0, "", invalid
 	}
-	count, first, limitation := 0, "", ""
+	count, limitation := 0, ""
+	var locations [len(pythonSourceRules)]string
+	var totals [len(pythonSourceRules)]int
 	for index, row := range report.Members {
 		file := files[index]
 		if row.Key != sourcewire.MemberKey(run, subject, file.Path, "python", file.SHA256) ||
@@ -125,21 +142,30 @@ func verifyPythonSourceReport(output []byte, run, subject string, files []artifa
 		if err != nil {
 			return 0, "", invalid
 		}
-		lastStart := -1
+		lastStart, lastRule := -1, ""
 		for _, finding := range row.Findings {
 			start, end := finding.Bytes.Start, finding.Bytes.End
-			if finding.Rule != pythonSourceRule || start <= lastStart || end <= start ||
+			rule := slices.IndexFunc(pythonSourceRules[:], func(r pythonSourceRuleDefinition) bool { return r.id == finding.Rule })
+			if rule < 0 || start < 0 || start < lastStart || (start == lastStart && finding.Rule <= lastRule) || end <= start ||
 				end > len(file.Body) || !boundary(start) || !boundary(end) {
 				return 0, "", invalid
 			}
-			lastStart = start
+			lastStart, lastRule = start, finding.Rule
 			count++
-			if first == "" {
-				first = fmt.Sprintf("Rule %s at member path SHA-256 %x, bytes %d to %d.", finding.Rule, sha256.Sum256([]byte(file.Path)), start, end)
+			totals[rule]++
+			if locations[rule] == "" {
+				locations[rule] = fmt.Sprintf("member path SHA-256 %x, bytes %d to %d", sha256.Sum256([]byte(file.Path)), start, end)
 			}
 		}
 	}
-	return count, first, limitation
+	var details []string
+	for i, location := range locations {
+		if location != "" {
+			rule := pythonSourceRules[i]
+			details = append(details, fmt.Sprintf("Rule %s v%d (%s), %d matches, first at %s.", rule.id, rule.version, rule.severity, totals[i], location))
+		}
+	}
+	return count, strings.Join(details, " "), limitation
 }
 
 func pythonSourceStatus(status sourcewire.Status, findings int) (string, bool) {
@@ -223,7 +249,7 @@ func pythonSourceCodingCookie(source []byte) string {
 	return ""
 }
 
-func (s *pythonSourceInspection) report(artifact domain.AcquiredArtifact, status domain.ExecutionStatus, limitation, summary, first string) (domain.InspectionReport, error) {
+func (s *pythonSourceInspection) report(artifact domain.AcquiredArtifact, status domain.ExecutionStatus, limitation, summary, locations string) (domain.InspectionReport, error) {
 	execution, err := domain.NewCheckExecution(s.check, domain.CheckInspection, true, domain.CapabilitySupported, status, limitation, s.profile)
 	if err != nil {
 		return domain.InspectionReport{}, err
@@ -232,15 +258,15 @@ func (s *pythonSourceInspection) report(artifact domain.AcquiredArtifact, status
 	if err != nil {
 		return domain.InspectionReport{}, err
 	}
-	if first != "" {
-		summary += " " + first
+	if locations != "" {
+		summary += " " + locations
 	}
 	evidence, err := domain.NewEvidence(id, s.check, artifact.Identity(), artifact.Digest(), pythonSourceCheck, summary, s.profile)
 	if err != nil {
 		return domain.InspectionReport{}, err
 	}
 	var findings []domain.Finding
-	if first != "" && status == domain.ExecutionCompleted {
+	if locations != "" && status == domain.ExecutionCompleted {
 		finding, err := domain.NewFinding("S04_PYPI_SUSPICIOUS_SOURCE", []domain.EvidenceID{id})
 		if err != nil {
 			return domain.InspectionReport{}, err

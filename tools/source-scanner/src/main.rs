@@ -1,3 +1,5 @@
+use ast_grep_core::matcher::MatcherExt;
+use ast_grep_core::ops::Any;
 use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_core::{AstGrep, Node, Pattern};
 use ast_grep_language::SupportLang;
@@ -16,7 +18,7 @@ const NPM_PROFILE: &str = env!(
     "HELOX_SOURCE_GRAMMAR_PROFILE",
     "prepare the scanner build with prepare-build.py"
 );
-const PYTHON_PROFILE: &str = "python-source-rules-v1/ast-grep-0.51.3/python-grammar-1";
+const PYTHON_PROFILE: &str = "python-source-rules-v2/ast-grep-0.51.3/python-grammar-1";
 const GO_PROFILE: &str = "go-source-rules-v1/ast-grep-0.51.3/go-grammar-0.25.0";
 const RUST_PROFILE: &str = "rust-source-rules-v1/ast-grep-0.51.3/rust-grammar-0.24.2";
 const HCL_PROFILE: &str = "hcl-source-rules-v1/ast-grep-0.51.3/hcl-grammar-1.1.0";
@@ -29,6 +31,7 @@ const RULE_ID: &str = "JS_DECODE_TO_EVALUATION";
 const PATTERN: &str = "eval(atob($INPUT))";
 const PYTHON_RULE_ID: &str = "PYTHON_DECODE_TO_EVALUATION";
 const PYTHON_PATTERN: &str = "eval(base64.b64decode($INPUT))";
+const SERVICE_RULE_ID: &str = "PYTHON_SERVICE_ENABLE";
 const GO_RULE_ID: &str = "GO_ENV_TO_SHELL_COMMAND";
 const GO_PATTERN: &str = r#"exec.Command("sh", "-c", os.Getenv($KEY))"#;
 const RUST_RULE_ID: &str = "RUST_ENV_TO_SHELL_COMMAND";
@@ -181,11 +184,11 @@ fn analyze_python(body: &[u8], rules: &[Rule], row: &mut ResultRow) {
 }
 
 fn analyze_text(text: &str, language: SupportLang, rules: &[Rule], row: &mut ResultRow) {
-    let Some((_, rule_id, rule)) = rules.iter().find(|(candidate, _, _)| *candidate == language)
-    else {
+    let active: Vec<_> = rules.iter().filter(|(lang, _, _)| *lang == language).collect();
+    if active.is_empty() {
         row.status = Status::ParserUnavailable as u8;
         return;
-    };
+    }
     // Go accepts an implicit semicolon at EOF. The pinned grammar needs a
     // final newline to recognize it after some declarations.
     let parser_text = if language == SupportLang::Go && !text.ends_with('\n') {
@@ -205,27 +208,52 @@ fn analyze_text(text: &str, language: SupportLang, rules: &[Rule], row: &mut Res
         row.status = Status::ParseIncomplete as u8;
         return;
     }
-    let mut matches = root.find_all(rule).filter(|matched| {
-        language != SupportLang::Hcl || is_local_exec_argument(matched.get_node())
-    });
-    row.findings = matches
-        .by_ref()
-        .take(MAX_MEMBER_FINDINGS)
-        .map(|matched| Finding {
-            rule: (*rule_id).to_owned(),
-            bytes: matched.range(),
-        })
-        .collect();
-    if row.findings.iter().any(|finding| finding.bytes.end > text.len()) {
-        row.findings.clear();
-        row.status = Status::ParseIncomplete as u8;
-        return;
+    // Visit the tree once. Several rules can match a node; the limit applies
+    // to the whole member, including matches from different rules.
+    let any = Any::new(active.iter().map(|(_, _, pattern)| pattern));
+    row.status = Status::Complete as u8;
+    'nodes: for matched in root.find_all(&any) {
+        let node = matched.get_node();
+        for &&(_, id, ref pattern) in &active {
+            let applies = match id {
+                SERVICE_RULE_ID => matches_service_enable(node, pattern),
+                HCL_RULE_ID => is_local_exec_argument(node) && (active.len() == 1 || node.matches(pattern)),
+                _ => active.len() == 1 || node.matches(pattern),
+            };
+            if !applies {
+                continue;
+            }
+            let bytes = node.range();
+            if bytes.end > text.len() {
+                row.findings.clear();
+                row.status = Status::ParseIncomplete as u8;
+                return;
+            }
+            if row.findings.len() == MAX_MEMBER_FINDINGS {
+                row.status = Status::OutputIncomplete as u8;
+                break 'nodes;
+            }
+            row.findings.push(Finding { rule: id.to_owned(), bytes });
+        }
     }
-    row.status = if matches.next().is_some() {
-        Status::OutputIncomplete as u8
-    } else {
-        Status::Complete as u8
+    row.findings.sort_unstable_by(|a, b| {
+        (a.bytes.start, &a.rule, a.bytes.end).cmp(&(b.bytes.start, &b.rule, b.bytes.end))
+    });
+}
+
+fn matches_service_enable(node: &Node<'_, StrDoc<SupportLang>>, pattern: &Pattern) -> bool {
+    let Some(hit) = pattern.match_node(node.clone()) else {
+        return false;
     };
+    // Python quote style does not change a plain string argument's value.
+    let literal_is = |name, value: &str| {
+        hit.get_env().get_match(name).is_some_and(|arg| {
+            let text = arg.text();
+            let unquoted = |quote| text.strip_prefix(quote).and_then(|s| s.strip_suffix(quote));
+            arg.kind() == "string" && (unquoted('"') == Some(value) || unquoted('\'') == Some(value))
+        })
+    };
+    literal_is("COMMAND", "systemctl") && literal_is("ACTION", "enable")
 }
 
 fn is_local_exec_argument(attribute: &Node<'_, StrDoc<SupportLang>>) -> bool {
@@ -256,7 +284,24 @@ fn valid_run(value: &str) -> bool {
 
 fn rules(profile: &str) -> Result<Vec<Rule>, Box<dyn Error>> {
     let definitions: &[_] = match profile {
-        PYTHON_PROFILE => &[(SupportLang::Python, PYTHON_RULE_ID, PYTHON_PATTERN)],
+        PYTHON_PROFILE => &[
+            (SupportLang::Python, PYTHON_RULE_ID, PYTHON_PATTERN),
+            (
+                SupportLang::Python,
+                "PYTHON_ENVIRONMENT_POST",
+                "requests.post($URL, $$$BEFORE, data=os.environ.copy(), $$$AFTER)",
+            ),
+            (
+                SupportLang::Python,
+                "PYTHON_REMOTE_TEXT_EXECUTION",
+                "exec(requests.get($URL, $$$OPTIONS).text)",
+            ),
+            (
+                SupportLang::Python,
+                SERVICE_RULE_ID,
+                "subprocess.run([$COMMAND, $ACTION, $UNIT], $$$OPTIONS)",
+            ),
+        ],
         GO_PROFILE => &[(SupportLang::Go, GO_RULE_ID, GO_PATTERN)],
         RUST_PROFILE => &[(SupportLang::Rust, RUST_RULE_ID, RUST_PATTERN)],
         HCL_PROFILE => &[(SupportLang::Hcl, HCL_RULE_ID, HCL_PATTERN)],
@@ -275,7 +320,15 @@ fn rules(profile: &str) -> Result<Vec<Rule>, Box<dyn Error>> {
             } else {
                 Pattern::try_new(pattern, language)
             };
-            rule.map(|rule| (language, id, rule))
+            rule.map(|rule| {
+                let rule = if language == SupportLang::Python && id != PYTHON_RULE_ID {
+                    // Ignore punctuation around optional arguments, including commas.
+                    rule.with_strictness(ast_grep_core::MatchStrictness::Relaxed)
+                } else {
+                    rule
+                };
+                (language, id, rule)
+            })
         })
         .collect::<Result<Vec<_>, _>>()?)
 }
@@ -491,9 +544,47 @@ mod tests {
     }
 
     #[test]
+    fn python_rules_share_one_member_budget_and_report_original_byte_offsets() {
+        let samples = [
+            ("PYTHON_REMOTE_TEXT_EXECUTION", "exec(requests.get(destination).text)"),
+            ("PYTHON_ENVIRONMENT_POST", "requests.post(destination, data=os.environ.copy())"),
+            ("PYTHON_SERVICE_ENABLE", r#"subprocess.run(["systemctl", "enable", fixture_unit])"#),
+            (PYTHON_RULE_ID, "eval(base64.b64decode(data))"),
+        ];
+        let mut text = String::from("# fixture é\r\n");
+        for (_, source) in samples {
+            text.push_str(source);
+            text.push_str("\r\n");
+        }
+        let run = |s: &str| scan(batch("python", s)).unwrap().members.remove(0);
+        let row = run(&text);
+        assert_eq!(row.status, Status::Complete as u8);
+        assert_eq!(row.findings.len(), samples.len());
+        for (hit, (id, source)) in row.findings.iter().zip(samples) {
+            assert_eq!(hit.rule, id);
+            assert_eq!(&text[hit.bytes.clone()], source);
+        }
+        let options = run(concat!(
+            "requests.post(destination, timeout=2, data=os.environ.copy())\n",
+            "exec(requests.get(destination, timeout=2).text)\n",
+            "subprocess.run(['systemctl', 'enable', unit], check=True)\n",
+        ));
+        assert_eq!(options.status, Status::Complete as u8);
+        assert_eq!(options.findings.len(), 3);
+        let at_limit = text.repeat(MAX_MEMBER_FINDINGS / samples.len());
+        assert_eq!(run(&at_limit).status, Status::Complete as u8);
+        let partial = run(&(at_limit + samples[0].1));
+        assert_eq!(partial.status, Status::OutputIncomplete as u8);
+        assert_eq!(partial.findings.len(), MAX_MEMBER_FINDINGS);
+        let control = run("requests.post(destination, data=metrics)\ntext = requests.get(destination).text\nsubprocess.run(['systemctl', 'status', unit])\n");
+        assert_eq!(control.status, Status::Complete as u8);
+        assert!(control.findings.is_empty());
+    }
+
+    #[test]
     fn selects_one_profile_for_each_request() {
         assert!(rules(NPM_PROFILE).unwrap().iter().all(|rule| rule.1 == RULE_ID));
-        assert_eq!(rules(PYTHON_PROFILE).unwrap().iter().map(|rule| rule.1).collect::<Vec<_>>(), [PYTHON_RULE_ID]);
+        assert_eq!(rules(PYTHON_PROFILE).unwrap().iter().map(|rule| rule.1).collect::<Vec<_>>(), [PYTHON_RULE_ID, "PYTHON_ENVIRONMENT_POST", "PYTHON_REMOTE_TEXT_EXECUTION", "PYTHON_SERVICE_ENABLE"]);
         let mut npm = batch("javascript", "const x = 1;");
         for language in ["typescript", "tsx"] {
             let mut member = batch(language, "export const x: number = 1;").members.remove(0);
