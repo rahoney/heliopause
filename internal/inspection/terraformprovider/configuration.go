@@ -52,7 +52,7 @@ func (c *configurationCoverage) record(path string, findings []sourcewire.Findin
 	c.hits += len(findings)
 	if c.first == "" && len(findings) > 0 {
 		span := findings[0].Bytes
-		c.first = fmt.Sprintf(" Rule %s at member path SHA-256 %x, bytes %d to %d.", localExecRule, sha256.Sum256([]byte(path)), span.Start, span.End)
+		c.first = " " + sourcewire.RuleLocation(localExecRule, path, span.Start, span.End)
 	}
 }
 

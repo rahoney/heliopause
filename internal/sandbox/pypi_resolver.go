@@ -354,6 +354,9 @@ func (r *PyPIResolver) withPythonResolverSourceSession(ctx context.Context, sour
 	if err := awaitMountAnchors(ctx, r.observer, containerID); err != nil {
 		return errors.New("PyPI resolver observer mount anchors failed")
 	}
+	if err := awaitBoundaryHelper(ctx, r.runner, containerID); err != nil {
+		return err
+	}
 	if err := verifyPyPIResolverRuntime(ctx, r.runner, containerID, capability.Runtime); err != nil {
 		return err
 	}

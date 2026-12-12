@@ -73,7 +73,7 @@ func uvReaderFixture(t *testing.T) (uvNativeOutput, *uvReaderRunner) {
 	}
 	runtime := PinnedPythonRuntime()
 	runner := &uvReaderRunner{recordingRunner: &recordingRunner{responses: [][]byte{
-		[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil,
+		[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil, nil,
 		[]byte(runtime.PythonVersion + "\n"), []byte("pip " + runtime.PipVersion + " from pip\n"),
 		[]byte(runtime.InterpreterTag + "-" + runtime.ABITag + "-" + runtime.PlatformTag + "\n"), nil,
 	}}, metadata: metadata, archive: wheel}

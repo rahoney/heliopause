@@ -18,15 +18,25 @@ const ReleaseELFSignals = "github-release-binary-signals"
 
 const releaseELFProfile = "github-release-elf-inventory-v1"
 
+const wheelELFProfile = "pypi-wheel-extension-elf-v1"
+
 func ReleaseELFChecks() ([]domain.CheckRequirement, error) {
-	profile, err := domain.CheckProfileDigest(releaseELFProfile, "elf64le-amd64-layout+upx;programs=128;sections=4096;section-names=1048576")
+	return inventoryChecks(releaseELFProfile, ReleaseELFCoverage, ReleaseELFSignals)
+}
+
+func WheelELFChecks() ([]domain.CheckRequirement, error) {
+	return inventoryChecks(wheelELFProfile, "pypi-extension-elf", "pypi-extension-elf-signals")
+}
+
+func inventoryChecks(schema, coverage, signals string) ([]domain.CheckRequirement, error) {
+	profile, err := domain.CheckProfileDigest(schema, "elf64le-amd64-layout+upx;programs=128;sections=4096;section-names=1048576")
 	if err != nil {
 		return nil, err
 	}
 	var result []domain.CheckRequirement
-	for _, name := range []string{ReleaseELFCoverage, ReleaseELFSignals} {
+	for _, name := range []string{coverage, signals} {
 		id, _ := domain.NewCheckID(name)
-		check, err := domain.NewCheckRequirement(id, domain.CheckInspection, name == ReleaseELFCoverage, profile)
+		check, err := domain.NewCheckRequirement(id, domain.CheckInspection, name == coverage, profile)
 		if err != nil {
 			return nil, err
 		}
@@ -35,25 +45,44 @@ func ReleaseELFChecks() ([]domain.CheckRequirement, error) {
 	return result, nil
 }
 
-type releaseELFSummary struct {
-	Schema    string `json:"schema"`
-	Members   int    `json:"elf_members"`
-	Review    int    `json:"review_members"`
-	Uncovered int    `json:"uncovered_members"`
-	Inventory string `json:"inventory_sha256"`
-	First     string `json:"first_affected_member_sha256,omitempty"`
+type extensionSignals struct {
+	Sections                   int `json:"sections"`
+	WritableExecutablePrograms int `json:"writable_executable_programs"`
+	WritableExecutableSections int `json:"writable_executable_sections"`
+	ExecutableStacks           int `json:"executable_stacks"`
+	Packed                     int `json:"packed_members"`
 }
 
-// ReleaseELFInventory accumulates results for ELF members encountered by the
+type releaseELFSummary struct {
+	Extensions *extensionSignals `json:"extension_signals,omitempty"`
+	Schema     string            `json:"schema"`
+	Members    int               `json:"elf_members"`
+	Review     int               `json:"review_members"`
+	Uncovered  int               `json:"uncovered_members"`
+	Inventory  string            `json:"inventory_sha256"`
+	First      string            `json:"first_affected_member_sha256,omitempty"`
+}
+
+// ELFInventory accumulates results for ELF members encountered by the
 // existing archive reader. Only a complete inventory can prove zero selection.
-type ReleaseELFInventory struct {
+type ELFInventory struct {
 	subject domain.AcquiredArtifact
 	members hash.Hash
 	summary releaseELFSummary
 }
 
+type ReleaseELFInventory = ELFInventory
+
+func NewWheelELFInventory(subject domain.AcquiredArtifact) *ELFInventory {
+	return &ELFInventory{
+		subject: subject,
+		members: sha256.New(),
+		summary: releaseELFSummary{Schema: wheelELFProfile, Extensions: &extensionSignals{}},
+	}
+}
+
 func NewReleaseELFInventory(subject domain.AcquiredArtifact) *ReleaseELFInventory {
-	return &ReleaseELFInventory{
+	return &ELFInventory{
 		subject: subject,
 		members: sha256.New(),
 		summary: releaseELFSummary{Schema: releaseELFProfile},
@@ -62,7 +91,7 @@ func NewReleaseELFInventory(subject domain.AcquiredArtifact) *ReleaseELFInventor
 
 // Inspect reads only the held asset or the validated bytes of one archive
 // member. The digest stream also measures the bounded byte marker.
-func (i *ReleaseELFInventory) Inspect(ctx context.Context, reader io.ReaderAt, size int64, name string, mode uint32) (string, error) {
+func (i *ELFInventory) Inspect(ctx context.Context, reader io.ReaderAt, size int64, name string, mode uint32) (string, error) {
 	member := io.NewSectionReader(reader, 0, size)
 	digest := sha256.New()
 	marker := []byte("UPX!")
@@ -90,7 +119,7 @@ func (i *ReleaseELFInventory) Inspect(ctx context.Context, reader io.ReaderAt, s
 		}
 	}
 	if measured != size {
-		return "", errors.New("release ELF member differs from its declared size")
+		return "", errors.New("ELF member differs from its declared size")
 	}
 	facts, decodeErr := decodeELFLayout(member, uint64(size))
 	facts.UPXMarker = found
@@ -98,6 +127,17 @@ func (i *ReleaseELFInventory) Inspect(ctx context.Context, reader io.ReaderAt, s
 	memberHash := hex.EncodeToString(digest.Sum(nil))
 	pathHash := sha256.Sum256([]byte(name))
 	i.summary.Members++
+	if signals := i.summary.Extensions; signals != nil {
+		signals.Sections += facts.Sections
+		signals.WritableExecutablePrograms += facts.WritableExecutablePrograms
+		signals.WritableExecutableSections += facts.WritableExecutableSections
+		if facts.ExecutableStack {
+			signals.ExecutableStacks++
+		}
+		if facts.Packed {
+			signals.Packed++
+		}
+	}
 	if facts.requiresReview() {
 		i.summary.Review++
 	}
@@ -117,8 +157,14 @@ func (i *ReleaseELFInventory) Inspect(ctx context.Context, reader io.ReaderAt, s
 	return memberHash, errors.Join(err, ctx.Err())
 }
 
-func (i *ReleaseELFInventory) Report(traversalComplete bool) (domain.InspectionReport, error) {
-	checks, err := ReleaseELFChecks()
+func (i *ELFInventory) Report(traversalComplete bool) (domain.InspectionReport, error) {
+	declare := ReleaseELFChecks
+	unavailable, incomplete := "M6_BINARY_INVENTORY_UNAVAILABLE", "M6_BINARY_MEMBER_INCOMPLETE"
+	if i.summary.Schema == wheelELFProfile {
+		declare = WheelELFChecks
+		unavailable, incomplete = "S04_EXTENSION_INVENTORY_UNAVAILABLE", "S04_EXTENSION_MEMBER_INCOMPLETE"
+	}
+	checks, err := declare()
 	if err != nil {
 		return domain.InspectionReport{}, err
 	}
@@ -126,7 +172,7 @@ func (i *ReleaseELFInventory) Report(traversalComplete bool) (domain.InspectionR
 	summary.Inventory = hex.EncodeToString(i.members.Sum(nil))
 	if !traversalComplete {
 		// Static rejection invalidates provisional member results.
-		summary = releaseELFSummary{Schema: releaseELFProfile}
+		summary = releaseELFSummary{Schema: i.summary.Schema}
 	}
 	body, err := json.Marshal(summary)
 	if err != nil {
@@ -137,16 +183,16 @@ func (i *ReleaseELFInventory) Report(traversalComplete bool) (domain.InspectionR
 		status, limitation := domain.ExecutionCompleted, ""
 		switch {
 		case !traversalComplete:
-			status, limitation = domain.ExecutionNotExecuted, "M6_BINARY_INVENTORY_UNAVAILABLE"
+			status, limitation = domain.ExecutionNotExecuted, unavailable
 		case check.Required() && summary.Uncovered != 0:
-			status, limitation = domain.ExecutionIncomplete, "M6_BINARY_MEMBER_INCOMPLETE"
+			status, limitation = domain.ExecutionIncomplete, incomplete
 		}
 		execution, err := domain.NewCheckExecution(check.ID(), domain.CheckInspection, check.Required(), domain.CapabilitySupported, status, limitation, check.ProfileDigest())
 		if err != nil {
 			return domain.InspectionReport{}, err
 		}
 		id, _ := domain.NewEvidenceID(check.ID().String() + "-result")
-		evidence, err := domain.NewEvidence(id, check.ID(), i.subject.Identity(), i.subject.Digest(), releaseELFProfile, string(body), check.ProfileDigest())
+		evidence, err := domain.NewEvidence(id, check.ID(), i.subject.Identity(), i.subject.Digest(), summary.Schema, string(body), check.ProfileDigest())
 		if err != nil {
 			return domain.InspectionReport{}, err
 		}

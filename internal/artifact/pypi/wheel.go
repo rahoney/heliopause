@@ -191,7 +191,7 @@ func inspectWheel(reader io.ReaderAt, size int64, filename, declaredSHA256 strin
 	info.ObservedSHA256 = observed
 	info.DeclaredSHA256 = declaredSHA256
 	if capture != nil {
-		if err := capture.readWheel(info.Files, seen); err != nil {
+		if err := capture.readWheel(info, seen); err != nil {
 			return WheelInspection{}, err
 		}
 	}

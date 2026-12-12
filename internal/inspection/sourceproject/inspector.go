@@ -247,7 +247,7 @@ func (b *batchScan) scanMembers() string {
 		m.hits += len(row.Findings)
 		if m.first == "" && len(row.Findings) != 0 {
 			location := row.Findings[0].Bytes
-			m.first = fmt.Sprintf(" Rule %s at member path SHA-256 %x, bytes %d to %d.", b.inspector.config.Rule, sha256.Sum256([]byte(member.path)), location.Start, location.End)
+			m.first = " " + sourcewire.RuleLocation(b.inspector.config.Rule, member.path, location.Start, location.End)
 		}
 	}
 	return ""

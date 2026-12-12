@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,7 +71,7 @@ func TestPyPIResolverKeepsSourceOwnershipAndCanonicalRootMetadataBudget(t *testi
 			}
 			page = strings.TrimSuffix(page, "]}") + more.String() + "]}"
 			runner := &recordingRunner{responses: [][]byte{
-				[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil,
+				[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil, nil,
 				[]byte(runtimeidentity.PythonVersion + "\n"), []byte("pip " + runtimeidentity.PipVersion + " from pip\n"), []byte("cp314-cp314-manylinux_2_36_x86_64\n"), nil, nil,
 				[]byte(pypiResolverReportJSON()), []byte(page), []byte(pypiResolverSimpleJSON("primary", "primary-1.0-py3-none-any.whl", ">=3.14")),
 			}}
@@ -104,7 +105,7 @@ func TestPyPIResolverUsesGVisorDefaultDenyLifecycleAndCrossChecks(t *testing.T) 
 	report := pypiResolverReportJSON()
 	runner := &recordingRunner{responses: [][]byte{
 		[]byte("0123456789abcdef"), []byte("172.30.0.0/24"),
-		[]byte("0123456789abcdef"), nil, []byte(runtimeidentity.PythonVersion + "\n"), []byte("pip " + runtimeidentity.PipVersion + " from /usr/local/lib/python3.14/site-packages/pip\n"), []byte("Compatible tags:\n  cp314-cp314-manylinux_2_36_x86_64\n"), nil, nil,
+		[]byte("0123456789abcdef"), nil, nil, []byte(runtimeidentity.PythonVersion + "\n"), []byte("pip " + runtimeidentity.PipVersion + " from /usr/local/lib/python3.14/site-packages/pip\n"), []byte("Compatible tags:\n  cp314-cp314-manylinux_2_36_x86_64\n"), nil, nil,
 		[]byte(report), []byte(pypiResolverSimpleJSON("child", "child-2.0-py3-none-any.whl", "")), []byte(pypiResolverSimpleJSON("primary", "primary-1.0-py3-none-any.whl", ">=3.14")),
 	}}
 	observer := &recordingObserver{reader: &traceReader{records: []TraceRecord{{Kind: "network-attempt", Bytes: 1}}}}
@@ -128,11 +129,17 @@ func TestPyPIResolverUsesGVisorDefaultDenyLifecycleAndCrossChecks(t *testing.T) 
 	if observer.containerID != "0123456789abcdef" {
 		t.Fatalf("observer container = %q", observer.containerID)
 	}
-	if len(runner.calls) != 14 {
+	if len(runner.calls) != 15 {
 		t.Fatalf("command calls = %d: %#v", len(runner.calls), runner.calls)
 	}
 	assertPyPIResolverCreate(t, runner.calls[2].arguments)
-	if got := runner.calls[8]; got.binary != "docker" || strings.Contains(strings.Join(got.arguments, " "), "--only-binary") || !strings.Contains(strings.Join(got.arguments, " "), "primary==1.0") {
+	if got := runner.calls[4]; got.binary != "docker" || !slices.Equal(got.arguments, boundaryReadinessArguments(observer.containerID)) {
+		t.Fatal("missing boundary readiness after start")
+	}
+	if got := runner.calls[5]; got.binary != "docker" || !slices.Contains(got.arguments, "python") || !strings.Contains(strings.Join(got.arguments, " "), "sys.version_info") {
+		t.Fatal("expected Python version query immediately after readiness")
+	}
+	if got := runner.calls[9]; got.binary != "docker" || strings.Contains(strings.Join(got.arguments, " "), "--only-binary") || !strings.Contains(strings.Join(got.arguments, " "), "primary==1.0") {
 		t.Fatalf("pip resolution command = %#v", got)
 	}
 	if got := runner.calls[len(runner.calls)-1]; got.binary != "docker" || got.arguments[0] != "network" || got.arguments[1] != "rm" {
@@ -142,6 +149,33 @@ func TestPyPIResolverUsesGVisorDefaultDenyLifecycleAndCrossChecks(t *testing.T) 
 		if !call.bounded {
 			t.Fatalf("cleanup call is unbounded: %#v", call)
 		}
+	}
+}
+
+func TestPyPIResolverStopsBeforePythonWhenReadinessIsAmbiguous(t *testing.T) {
+	t.Parallel()
+
+	const id = "0123456789abcdef"
+	runner := &recordingRunner{
+		responses: [][]byte{[]byte(id), []byte("172.30.0.0/24"), []byte(id)},
+		errors:    []error{4: errObserverAuthorityAmbiguous},
+	}
+	observer := &recordingObserver{reader: &traceReader{records: []TraceRecord{{Kind: "network-attempt", Bytes: 1}}}}
+	resolver, err := NewPyPIResolver(runner, pypiStaticEndpoints{}, observer, availablePythonProbe, &recordingResolverPolicyService{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = resolver.withPythonResolverSourceSession(context.Background(), artifactpypi.PublicPyPIProfile().Source(), func(context.Context, string, PythonRuntime) error {
+		t.Fatal("resolver ran without boundary readiness")
+		return nil
+	})
+	var unavailable boundaryReadinessFailure
+	if !errors.As(err, &unavailable) || !errors.Is(unavailable.cause, errObserverAuthorityAmbiguous) {
+		t.Fatalf("lost readiness error: %v", err)
+	}
+	if len(runner.calls) != 7 || !slices.Equal(runner.calls[4].arguments, boundaryReadinessArguments(id)) ||
+		!slices.Equal(runner.calls[5].arguments, []string{"rm", "--force", id}) || !strings.HasPrefix(strings.Join(runner.calls[6].arguments, " "), "network rm ") {
+		t.Fatal("expected one readiness check followed only by container and network cleanup")
 	}
 }
 
@@ -166,7 +200,7 @@ func TestPyPIResolverFailsClosedForObserverOrEndpointFailure(t *testing.T) {
 			name:      "observer stream incomplete",
 			endpoints: pypiStaticEndpoints{},
 			observer:  &recordingObserver{reader: &traceReader{err: errors.New("observer ended")}},
-			responses: [][]byte{[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil, []byte(runtimeidentity.PythonVersion), []byte("pip " + runtimeidentity.PipVersion + " from pip"), []byte("cp314-cp314-manylinux_2_36_x86_64"), nil, []byte(pypiResolverReportJSON()), []byte(pypiResolverSimpleJSON("child", "child-2.0-py3-none-any.whl", "")), []byte(pypiResolverSimpleJSON("primary", "primary-1.0-py3-none-any.whl", ">=3.14"))},
+			responses: [][]byte{[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil, nil, []byte(runtimeidentity.PythonVersion), []byte("pip " + runtimeidentity.PipVersion + " from pip"), []byte("cp314-cp314-manylinux_2_36_x86_64"), nil, []byte(pypiResolverReportJSON()), []byte(pypiResolverSimpleJSON("child", "child-2.0-py3-none-any.whl", "")), []byte(pypiResolverSimpleJSON("primary", "primary-1.0-py3-none-any.whl", ">=3.14"))},
 		},
 	}
 	for _, test := range tests {

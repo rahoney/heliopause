@@ -176,7 +176,7 @@ func TestSourceContentBindsArchiveAndRequiredPlan(t *testing.T) {
 						break
 					}
 				}
-				if !strings.Contains(summary, "Verified rule locations: 1.") || !strings.Contains(summary, "member path SHA-256") {
+				if !strings.Contains(summary, sourceContentRule+" v1 (medium)") || !strings.Contains(summary, "Verified rule locations: 1.") || !strings.Contains(summary, "member path SHA-256") {
 					t.Fatalf("incomplete response lost a confirmed location: %q", summary)
 				}
 			}

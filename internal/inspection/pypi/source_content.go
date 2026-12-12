@@ -14,6 +14,7 @@ import (
 
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/inspection/content"
 	"github.com/rahoney/heliopause/internal/inspection/sourcewire"
 )
 
@@ -38,9 +39,10 @@ var pythonSourceRules = [...]pythonSourceRuleDefinition{
 }
 
 type pythonSourceInspection struct {
-	scan    func(context.Context, io.Reader) ([]byte, error)
-	check   domain.CheckID
-	profile domain.ContentDigest
+	wheelELF bool
+	scan     func(context.Context, io.Reader) ([]byte, error)
+	check    domain.CheckID
+	profile  domain.ContentDigest
 }
 
 // WithSourceContent enables a required check on a copy of the inspector.
@@ -62,11 +64,56 @@ func (i *StaticInspector) WithSourceContent(scan func(context.Context, io.Reader
 	return &configured, nil
 }
 
-func (i *StaticInspector) inspectSourceContent(ctx context.Context, artifact domain.AcquiredArtifact, inventory artifactpypi.PythonSourceInventory) (domain.InspectionReport, error) {
-	files, err := i.ReadPythonSourceInput(ctx, artifact, inventory, artifactpypi.PythonSourceMaxInputBytes)
+// WithDistributionContent enables both protected Python source scanning and
+// local ELF inspection of the wheel's installed Python extensions.
+func (i *StaticInspector) WithDistributionContent(scan func(context.Context, io.Reader) ([]byte, error), supply domain.ContentDigest) (*StaticInspector, error) {
+	configured, err := i.WithSourceContent(scan, supply)
 	if err != nil {
-		return i.source.report(artifact, domain.ExecutionIncomplete, "S04_SOURCE_INPUT_UNAVAILABLE", "Exact Python source members could not be verified and read.", "")
+		return nil, err
 	}
+	configured.source.wheelELF = true
+	return configured, nil
+}
+
+func (i *StaticInspector) inspectDistributionContent(ctx context.Context, artifact domain.AcquiredArtifact, inspection any) (domain.InspectionReport, error) {
+	var inventory artifactpypi.PythonSourceInventory
+	var extensions *content.ELFInventory
+	var inspect artifactpypi.ExtensionInspector
+	if i.source.wheelELF && artifact.Identity().Variant() != "sdist" {
+		extensions = content.NewWheelELFInventory(artifact)
+		inspect = extensions.Inspect
+	}
+	switch measured := inspection.(type) {
+	case artifactpypi.WheelInspection:
+		inventory = measured.PythonSourceInventory()
+	case artifactpypi.SdistInspection:
+		inventory = measured.PythonSourceInventory
+	}
+	var source domain.InspectionReport
+	var err error
+	complete := false
+	if inspection == nil {
+		source, err = i.source.report(artifact, domain.ExecutionNotExecuted, "S04_SOURCE_ARCHIVE_UNAVAILABLE", "Python source inspection requires a verified archive.", "")
+	} else {
+		files, readErr := i.readPythonContent(ctx, artifact, inventory, artifactpypi.PythonSourceMaxInputBytes, inspect)
+		complete = readErr == nil
+		if complete {
+			source, err = i.inspectSourceContent(ctx, artifact, files)
+		} else {
+			source, err = i.source.report(artifact, domain.ExecutionIncomplete, "S04_SOURCE_INPUT_UNAVAILABLE", "Exact Python source members could not be verified and read.", "")
+		}
+	}
+	if err != nil || extensions == nil {
+		return source, err
+	}
+	binary, err := extensions.Report(complete)
+	if err != nil {
+		return domain.InspectionReport{}, err
+	}
+	return domain.NewCompositeInspectionReport([]domain.InspectionReport{source, binary})
+}
+
+func (i *StaticInspector) inspectSourceContent(ctx context.Context, artifact domain.AcquiredArtifact, files []artifactpypi.PythonSourceFile) (domain.InspectionReport, error) {
 	if len(files) == 0 {
 		return i.source.report(artifact, domain.ExecutionCompleted, "", "No .py members in the verified distribution.", "")
 	}

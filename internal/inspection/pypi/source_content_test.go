@@ -6,6 +6,8 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,6 +108,84 @@ func TestPythonSourceReportVerifiesEachRuleAndBindsItsEvidence(t *testing.T) {
 	report.Members[0].Findings = []sourcewire.Finding{}
 	if _, _, reason := verify(); reason != "S04_SOURCE_REPORT_INVALID" {
 		t.Fatal("old clean report satisfied new profile")
+	}
+}
+
+func TestDistributionContentBindsWheelExtensionsBeforeExecution(t *testing.T) {
+	ctx := context.Background()
+	base, _, _ := consoleIntakeFixture(t)
+	supply, _ := domain.NewSHA256Digest(strings.Repeat("b", 64))
+	// Minimal ELF64 shared object with one writable/executable PT_LOAD.
+	body := make([]byte, 120)
+	copy(body, "\x7fELF\x02\x01\x01")
+	order := binary.LittleEndian
+	order.PutUint16(body[16:], uint16(elf.ET_DYN))
+	order.PutUint16(body[18:], uint16(elf.EM_X86_64))
+	order.PutUint32(body[20:], 1)
+	order.PutUint64(body[32:], 64)
+	order.PutUint16(body[52:], 64)
+	order.PutUint16(body[54:], 56)
+	order.PutUint16(body[56:], 1)
+	order.PutUint32(body[64:], uint32(elf.PT_LOAD))
+	order.PutUint32(body[68:], uint32(elf.PF_R|elf.PF_W|elf.PF_X))
+	const extension = "example-1.0.data/platlib/example/native.abi3.so"
+	for _, tc := range []struct {
+		name    string
+		extra   map[string]string
+		status  domain.ExecutionStatus
+		members int
+		review  bool
+	}{
+		{"none", nil, domain.ExecutionCompleted, 0, false},
+		{"unsupported", map[string]string{extension: "invalid"}, domain.ExecutionIncomplete, 1, false},
+		{"review", map[string]string{extension: string(body), "example/other.abi3.so": "invalid"}, domain.ExecutionIncomplete, 2, true},
+		{"wx", map[string]string{extension: string(body)}, domain.ExecutionCompleted, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			artifact := prerequisiteFixtureWheel(t, base.intakeRoot, "example", "py3-none-any", tc.extra, "")
+			run := strings.Split(artifact.ContentHandle(), ":")[1]
+			configured, err := base.WithDistributionContent(func(_ context.Context, input io.Reader) ([]byte, error) {
+				if _, err := io.Copy(io.Discard, input); err != nil {
+					return nil, err
+				}
+				return pythonReportBytes(t, pythonReport(run, artifact.Digest().String(), "example/__init__.py", []byte("pass\n"))), nil
+			}, supply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var runner sandbox.PythonWheelRunner = panicWheelRunner{}
+			wantDynamic := domain.ExecutionNotExecuted
+			if tc.status == domain.ExecutionCompleted && !tc.review {
+				runner = &wheelRunner{result: completedResult(t)}
+				wantDynamic = domain.ExecutionCompleted
+			}
+			dynamic, err := NewDynamicInspector(runner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			composite, err := NewCompositeInspector(configured, dynamic)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks, err := composite.ExpectedChecks(ctx, artifact, domain.CheckInspection)
+			if err != nil || len(checks) != 5 || !checks[2].Required() || checks[2].ID().String() != "pypi-extension-elf" {
+				t.Fatal("missing required ELF coverage", checks, err)
+			}
+			report, err := composite.Inspect(ctx, artifact)
+			executions := report.Executions()
+			if err != nil || len(executions) != len(checks) || executions[2].Status() != tc.status || executions[4].Status() != wantDynamic {
+				t.Fatal("incorrect static or dynamic coverage", executions, err)
+			}
+			if (len(report.Findings()) != 0) != tc.review || tc.review && report.Findings()[0].Code() != "M13_BINARY_REVIEW" {
+				t.Fatal("wrong extension finding", report.Findings())
+			}
+			proof := report.Evidence()[2]
+			if proof.Digest() != artifact.Digest() || proof.Identity() != artifact.Identity() || proof.ProfileDigest() != checks[2].ProfileDigest() ||
+				!strings.Contains(proof.Summary(), fmt.Sprintf(`"elf_members":%d`, tc.members)) || strings.Contains(proof.Summary(), extension) ||
+				tc.review && !strings.Contains(proof.Summary(), `"writable_executable_programs":1`) {
+				t.Fatal("incorrect extension evidence", proof.Summary())
+			}
+		})
 	}
 }
 

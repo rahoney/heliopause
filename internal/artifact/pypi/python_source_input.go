@@ -2,6 +2,7 @@ package pypi
 
 import (
 	"archive/zip"
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -31,6 +32,15 @@ type PythonSourceFile struct {
 // ReadPythonSourceInput returns the selected raw .py members only after the
 // entire archive and the previously measured source inventory agree.
 func ReadPythonSourceInput(ctx context.Context, reader io.ReaderAt, artifact domain.AcquiredArtifact, filename string, target WheelTarget, limits WheelLimits, expected PythonSourceInventory, maxBytes int64) ([]PythonSourceFile, error) {
+	return ReadPythonContent(ctx, reader, artifact, filename, target, limits, expected, maxBytes, nil)
+}
+
+// ExtensionInspector measures one verified wheel member synchronously and
+// returns the SHA-256 of the bytes it consumed. Results are provisional
+// until ReadPythonContent has authenticated the entire selection.
+type ExtensionInspector func(context.Context, io.ReaderAt, int64, string, uint32) (string, error)
+
+func ReadPythonContent(ctx context.Context, reader io.ReaderAt, artifact domain.AcquiredArtifact, filename string, target WheelTarget, limits WheelLimits, expected PythonSourceInventory, maxBytes int64, inspect ExtensionInspector) ([]PythonSourceFile, error) {
 	if ctx == nil || reader == nil || maxBytes < 0 || maxBytes > PythonSourceMaxInputBytes || expected.MemberCount < 0 ||
 		expected.MemberCount > pythonSourceMaxFiles || !validSHA256(expected.ManifestSHA256) {
 		return nil, errors.New("python source input requires a verified inventory and bounded selection")
@@ -43,7 +53,7 @@ func ReadPythonSourceInput(ctx context.Context, reader io.ReaderAt, artifact dom
 	}
 	reader = pythonSourceReaderAt{ctx, reader}
 	size := int64(artifact.SizeBytes())
-	capture := pythonSourceCapture{ctx: ctx, remaining: maxBytes, limit: expected.MemberCount}
+	capture := pythonSourceCapture{ctx: ctx, remaining: maxBytes, limit: expected.MemberCount, inspect: inspect}
 	var project, version string
 	var observed PythonSourceInventory
 	switch id.Variant() {
@@ -77,6 +87,7 @@ func ReadPythonSourceInput(ctx context.Context, reader io.ReaderAt, artifact dom
 }
 
 type pythonSourceCapture struct {
+	inspect   ExtensionInspector
 	ctx       context.Context
 	files     []PythonSourceFile
 	remaining int64
@@ -101,8 +112,27 @@ func (c *pythonSourceCapture) read(name string, size int64, reader io.Reader) (p
 	return pythonSourceMember{name, size, encoded}, nil
 }
 
-func (c *pythonSourceCapture) readWheel(files []WheelFile, entries map[string]*zip.File) error {
-	for _, file := range files {
+func (c *pythonSourceCapture) readWheel(info WheelInspection, entries map[string]*zip.File) error {
+	if c.inspect != nil {
+		for _, member := range info.Surface.InstalledFiles {
+			if member.Role != RuntimeRolePythonExtension {
+				continue
+			}
+			if err := c.ctx.Err(); err != nil {
+				return err
+			}
+			entry := entries[member.ArchivePath]
+			body, err := readZipEntry(entry, member.Size)
+			if err != nil || int64(len(body)) != member.Size {
+				return errors.New("cannot read verified wheel extension")
+			}
+			digest, err := c.inspect(c.ctx, bytes.NewReader(body), member.Size, member.ArchivePath, uint32(entry.Mode().Perm()))
+			if err != nil || digest != member.SHA256 {
+				return errors.New("wheel extension inspection differs from verified RECORD")
+			}
+		}
+	}
+	for _, file := range info.Files {
 		if !isPythonSourceMember(file.Path) {
 			continue
 		}
