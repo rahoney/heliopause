@@ -14,6 +14,7 @@ import (
 
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/inspection/content"
 	"github.com/rahoney/heliopause/internal/inspection/sourcewire"
 )
@@ -148,6 +149,9 @@ func (i *StaticInspector) inspectSourceContent(ctx context.Context, artifact dom
 	end := bytes.NewReader([]byte{0, 0, 0, 0})
 	input := io.NopCloser(io.MultiReader(append(parts, end)...))
 	output, err := i.source.scan(ctx, input)
+	if imageErr, ok := err.(*ports.ScannerImageError); ok && imageErr != nil && imageErr.Cause != nil && ctx.Err() == nil && len(output) == 0 {
+		return i.source.report(artifact, domain.ExecutionIncomplete, "S04_SOURCE_IMAGE_UNAVAILABLE", "The protected scanner image could not be verified before launch.", "")
+	}
 	if err != nil || ctx.Err() != nil || end.Len() != 0 {
 		return i.source.report(artifact, domain.ExecutionIncomplete, "S04_SOURCE_EXECUTION_INCOMPLETE", "Protected Python source inspection did not finish with verified observation.", "")
 	}

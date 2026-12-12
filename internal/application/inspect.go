@@ -249,7 +249,10 @@ func noteInspectionCompletion(ctx context.Context, input domain.PolicyInput, che
 				break
 			}
 		}
-		return lifetime.NoteInspection(ctx, input.RunID(), complete)
+		id := input.Artifact().Identity()
+		ended := complete || (id.Source().String() == "pypi" && id.Variant() == "wheel" &&
+			input.CheckPlan().Valid() && wheelUseEndedBeforeLaunch(checks))
+		return lifetime.NoteInspection(ctx, input.RunID(), ended)
 	}
 	return nil
 }

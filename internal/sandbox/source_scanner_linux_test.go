@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/hosttool"
 	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
@@ -205,6 +206,16 @@ func TestCheckSourceScannerImageUsesExactReleaseIdentity(t *testing.T) {
 	}
 	if !slices.Equal(f.order, []string{"image", "image"}) {
 		t.Fatalf("readiness used commands beyond image inspection: %v", f.order)
+	}
+}
+
+func TestProtectedSourceScannerImageRefusalPrecedesSession(t *testing.T) {
+	f := newScannerFixture(t)
+	f.wrongLayer = true
+	input := strings.NewReader("framed source input")
+	report, err := f.scanner.run(context.Background(), input)
+	if _, ok := err.(*ports.ScannerImageError); !ok || report != nil || int64(input.Len()) != input.Size() || !slices.Equal(f.order, []string{"image"}) {
+		t.Fatalf("expected an image-only failure before consuming input: %v %v", err, f.order)
 	}
 }
 

@@ -37,3 +37,28 @@ func (s *PythonRequirementsService) Install(ctx context.Context, install domain.
 	}, true)
 	return selected.verified, selected.noop, err
 }
+
+// A missing image is diagnosed before container creation. Only the exact
+// static prerequisite refusal proves that the import never ran. Keep generic
+// scanner errors, unknown runtime outcomes and other incomplete checks pinned.
+func wheelUseEndedBeforeLaunch(checks []domain.CheckExecution) bool {
+	var source, skipped bool
+	for _, check := range checks {
+		if check.Status() == domain.ExecutionCompleted {
+			continue
+		}
+		if !check.Required() || check.Capability() != domain.CapabilitySupported || check.Kind() != domain.CheckInspection {
+			return false
+		}
+		code, _ := check.LimitationCode()
+		switch check.ID().String() {
+		case "pypi-source-content":
+			source = check.Status() == domain.ExecutionIncomplete && code == "S04_SOURCE_IMAGE_UNAVAILABLE"
+		case "pypi-dynamic-import":
+			skipped = check.Status() == domain.ExecutionNotExecuted && code == "M5_PYPI_STATIC_PREREQUISITE_FAILED"
+		default:
+			return false
+		}
+	}
+	return source && skipped
+}

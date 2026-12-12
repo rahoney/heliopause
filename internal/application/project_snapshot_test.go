@@ -12,6 +12,33 @@ import (
 
 var errSnapshotInspectionReached = errors.New("synthetic inspection boundary reached")
 
+func TestWheelUseRequiresProvenPrelaunchAndSkippedImport(t *testing.T) {
+	check := func(id string, status domain.ExecutionStatus, code string) domain.CheckExecution {
+		t.Helper()
+		key, _ := domain.NewCheckID(id)
+		result, err := domain.NewCheckExecution(key, domain.CheckInspection, true, domain.CapabilitySupported, status, code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	preflight := check("pypi-source-content", domain.ExecutionIncomplete, "S04_SOURCE_IMAGE_UNAVAILABLE")
+	skipped := check("pypi-dynamic-import", domain.ExecutionNotExecuted, "M5_PYPI_STATIC_PREREQUISITE_FAILED")
+	if !wheelUseEndedBeforeLaunch([]domain.CheckExecution{preflight, skipped}) {
+		t.Fatal("image refusal and skipped import were kept active")
+	}
+	for _, checks := range [][]domain.CheckExecution{
+		{preflight}, {skipped},
+		{check("pypi-source-content", domain.ExecutionIncomplete, "S04_SOURCE_EXECUTION_INCOMPLETE"), skipped},
+		{preflight, check("pypi-dynamic-import", domain.ExecutionIncomplete, "M5_PYPI_STATIC_PREREQUISITE_FAILED")},
+		{preflight, skipped, check("other", domain.ExecutionIncomplete, "UNKNOWN")},
+	} {
+		if wheelUseEndedBeforeLaunch(checks) {
+			t.Fatal("unproven use was released", checks)
+		}
+	}
+}
+
 type snapshotOrderFixture struct {
 	snapshot                domain.ProjectDependencySnapshot
 	controls                []domain.ProjectControlFile

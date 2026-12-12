@@ -55,7 +55,14 @@ func executeGuardedProjectUpdate(ctx context.Context, installContext domain.Inst
 	if err != nil {
 		return result, err
 	}
-	defer func() { finishUse(resultErr) }()
+	var refusal *ProjectPolicyFailure
+	defer func() {
+		if refusal != nil && resultErr == refusal {
+			finishUse(nil)
+			return
+		}
+		finishUse(resultErr)
+	}()
 	guard, err := promoter.Begin(ctx, installContext)
 	if err != nil {
 		return result, fmt.Errorf("guard %s project: %w", label, err)
@@ -64,7 +71,12 @@ func executeGuardedProjectUpdate(ctx context.Context, installContext domain.Inst
 		return result, fmt.Errorf("%s project mutation returned no guard", label)
 	}
 	defer func() {
-		resultErr = errors.Join(resultErr, guard.Close())
+		closeErr := guard.Close()
+		if refusal != nil && closeErr == nil && ctx.Err() == nil {
+			resultErr = refusal
+			return
+		}
+		resultErr = errors.Join(resultErr, closeErr)
 		if resultErr != nil {
 			if result.verified.Valid() {
 				resultErr = &ProjectUpdateFailure{result.verified, resultErr}
@@ -96,6 +108,14 @@ func executeGuardedProjectUpdate(ctx context.Context, installContext domain.Inst
 		verified, err = inspection.InspectProject(ctx, update.Snapshot())
 	}
 	if err != nil {
+		// Preserve a standalone requirements policy decision only after the
+		// actual guard closes. A joined runtime or cleanup failure stays fatal.
+		if denied, ok := err.(*ProjectPolicyFailure); ok && source == "pypi" && installContext.Mode() == domain.InstallPythonVenv &&
+			denied.Inspected().Valid() && denied.Inspected().Snapshot().Context() == installContext &&
+			denied.Inspected().Snapshot().Source() == update.Snapshot().Source() &&
+			denied.Inspected().Snapshot().GraphDigest() == update.Snapshot().GraphDigest() {
+			refusal = denied
+		}
 		return result, fmt.Errorf("inspect complete selected %s project: %w", label, err)
 	}
 	if !verified.Valid() || verified.Inspected().Snapshot().Context() != update.Snapshot().Context() || verified.Inspected().Snapshot().Source() != update.Snapshot().Source() || verified.Inspected().Snapshot().GraphDigest() != update.Snapshot().GraphDigest() {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/rahoney/heliopause/internal/application"
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/spf13/cobra"
@@ -210,6 +211,24 @@ func AddPythonRequirementsInstall(root *cobra.Command, id PackageClientID, servi
 		var records *machineVerifiedSet
 		if cause == nil {
 			records = &machineVerifiedSet{ManifestID: outcome.ManifestID.String(), SBOMHandle: outcome.SBOMHandle, StagingHandle: strings.TrimSuffix(outcome.ManifestHandle, ":manifest.json"), EntryCount: len(outcome.Verified.Inspected().Inspections())}
+		}
+		if refusal, ok := cause.(*application.ProjectPolicyFailure); ok && progressErr == nil && ctx.Err() == nil &&
+			refusal.Inspected().Valid() && refusal.Inspected().Snapshot().Context() == request.Install {
+			code := 0
+			switch refusal.Decision().Decision() {
+			case domain.DecisionManualReview:
+				code = 10
+			case domain.DecisionBlock:
+				code = 20
+			}
+			if code != 0 {
+				facts := buildProjectMutationReport(outcome.Verified, cause, "", "pypi", nil, true)
+				facts.report.Status, facts.report.Promotion, facts.report.Error = "NOT_PERFORMED", "NOT_PERFORMED", nil
+				if err := writeProjectMutationFacts(command.OutOrStdout(), facts, cause); err != nil {
+					return errors.Join(cause, err)
+				}
+				return errors.Join(cause, ExitError{Code: code})
+			}
 		}
 		reportErr := writeProjectMutationReportWithRecords(command.OutOrStdout(), outcome.Verified, cause, "", "pypi", records, true)
 		return errors.Join(cause, progressErr, reportErr)

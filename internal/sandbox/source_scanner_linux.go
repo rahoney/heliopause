@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
 
@@ -233,7 +234,7 @@ func (s *sourceScanner) run(ctx context.Context, input io.Reader) (report []byte
 	defer cancel()
 	imageID, err := verifiedSourceScannerImage(run, s.runner, s.config, s.manifest, s.layer)
 	if err != nil {
-		return nil, err
+		return nil, &ports.ScannerImageError{Cause: err}
 	}
 	session, err := domain.NewSandboxSessionID()
 	if err != nil {

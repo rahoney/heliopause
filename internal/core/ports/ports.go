@@ -7,6 +7,13 @@ import (
 	"github.com/rahoney/heliopause/internal/core/domain"
 )
 
+// ScannerImageError is returned before creating any scanner session.
+// It says nothing about the result or lifetime of an attempted execution.
+type ScannerImageError struct{ Cause error }
+
+func (e *ScannerImageError) Error() string { return e.Cause.Error() }
+func (e *ScannerImageError) Unwrap() error { return e.Cause }
+
 // Artifact resolves an Artifact Reference and acquires its exact content subject.
 type Artifact interface {
 	Resolve(context.Context, domain.ArtifactReference) (domain.ResolvedArtifact, error)
