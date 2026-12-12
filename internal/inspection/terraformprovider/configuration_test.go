@@ -104,6 +104,9 @@ func TestConfigurationInspectionBindsNativeAndJSONResults(t *testing.T) {
 			}
 			if test.findings != 0 {
 				start := strings.Index(jsonSource, test.command)
+				if !strings.Contains(proof.Summary(), localExecRule+" v1 (medium)") {
+					t.Fatal("missing configuration rule details", proof.Summary())
+				}
 				if !strings.Contains(proof.Summary(), fmt.Sprintf("bytes %d to %d", start, start+len(test.command))) {
 					t.Fatal("JSON finding lost the original byte range", proof.Summary())
 				}

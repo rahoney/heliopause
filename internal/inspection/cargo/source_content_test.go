@@ -129,6 +129,9 @@ func TestCargoProjectSourceUsesVerifiedMembersAndBindsReports(t *testing.T) {
 				if limitation, _ := executions[1].LimitationCode(); executions[1].Status() != wantStatus || limitation != wantLimit {
 					t.Fatalf("wrong completeness for %v: %v, %q", node, executions[1].Status(), limitation)
 				}
+				if len(findings) != 0 && !strings.Contains(evidence[1].Summary(), rustSourceRule+" v1 (medium), first at member path SHA-256") {
+					t.Fatal("missing rule details", evidence[1].Summary())
+				}
 				if want := test.finding && node == secondID; (len(findings) == 1) != want || want && findings[0].Code() != rustSourceFinding {
 					t.Fatal("wrong finding attribution", node, findings)
 				}

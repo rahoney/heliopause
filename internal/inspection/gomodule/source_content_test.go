@@ -128,6 +128,9 @@ func TestGoProjectSourceInspectionBindsReportsToExactModules(t *testing.T) {
 					t.Fatal("incomplete output lost verified rule locations")
 				}
 				findings := report.Findings()
+				if len(findings) != 0 && !strings.Contains(evidence[1].Summary(), goSourceRule+" v1 (medium), first at member path SHA-256") {
+					t.Fatal("missing rule details", evidence[1].Summary())
+				}
 				if want := mode == "findings" && node == secondID; (len(findings) == 1) != want || want && findings[0].Code() != goSourceFinding {
 					t.Fatal("finding did not stay with its original module", findings)
 				}

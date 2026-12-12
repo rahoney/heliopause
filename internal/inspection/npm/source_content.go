@@ -2,7 +2,6 @@ package npm
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -247,7 +246,7 @@ func verifySourceScanReport(body []byte, expected sourceScanRequest, expectedEnt
 			lastStart = start
 			count++
 			if first == "" {
-				first = fmt.Sprintf("Rule %s at member path SHA-256 %x, bytes %d to %d.", finding.Rule, sha256.Sum256([]byte(member.Member)), start, end)
+				first = sourcewire.RuleLocation(sourceContentRule, member.Member, start, end)
 			}
 		}
 	}
