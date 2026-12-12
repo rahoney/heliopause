@@ -6,30 +6,36 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	artifactnpm "github.com/rahoney/heliopause/internal/artifact/npm"
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/inspection/sourcewire"
+	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
 
 const (
 	sourceContentSchema  = sourcewire.Schema
-	sourceContentProfile = "npm-source-rules-v1/ast-grep-0.51.3/ts-grammar-1"
+	legacySourceProfile  = "npm-source-rules-v1/ast-grep-0.51.3/ts-grammar-1"
+	sourceContentProfile = "npm-source-rules-v2/ast-grep-0.51.3/ts-grammar-1"
 	sourceContentRule    = "JS_DECODE_TO_EVALUATION"
 	sourceContentFinding = "S04_NPM_SUSPICIOUS_SOURCE"
 	sourceFindingLimit   = sourcewire.FindingLimit
 )
+
+var sourceRules = [...]string{sourceContentRule, "JS_ENVIRONMENT_POST", "JS_REMOTE_TEXT_EXECUTION", "JS_SERVICE_ENABLE"}
 
 // SourceContentScan is the protected scanner transport. A successful return
 // requires authenticated supply, normal external observation and resource cleanup.
 type SourceContentScan func(context.Context, io.Reader) ([]byte, error)
 
 type sourceContentInspection struct {
-	scan    SourceContentScan
-	check   domain.CheckID
-	profile domain.ContentDigest
+	scan        SourceContentScan
+	check       domain.CheckID
+	profile     domain.ContentDigest
+	ruleProfile string
 }
 
 // WithSourceContent returns a separately configured inspector. The caller owns
@@ -42,11 +48,15 @@ func (i *Inspector) WithSourceContent(scan SourceContentScan, supply domain.Cont
 	if err != nil {
 		return nil, err
 	}
-	profile, err := domain.CheckProfileDigest("npm-source-content-v3", sourceContentProfile+"/"+supply.String())
+	ruleProfile := sourceContentProfile
+	if supply.String() == runtimeidentity.SourceScannerArchiveSHA256 {
+		ruleProfile = legacySourceProfile
+	}
+	profile, err := domain.CheckProfileDigest("npm-source-content-v3", ruleProfile+"/"+supply.String())
 	if err != nil {
 		return nil, err
 	}
-	return &Inspector{intakeRoot: i.intakeRoot, source: &sourceContentInspection{scan: scan, check: check, profile: profile}}, nil
+	return &Inspector{intakeRoot: i.intakeRoot, source: &sourceContentInspection{scan: scan, check: check, profile: profile, ruleProfile: ruleProfile}}, nil
 }
 
 type sourceScanMember struct {
@@ -126,7 +136,7 @@ func (i *Inspector) inspectSourceContent(ctx context.Context, subject domain.Acq
 	if scanErr != nil || inputErr != nil || ctx.Err() != nil {
 		return i.source.report(subject, "S04_SOURCE_EXECUTION_INCOMPLETE", "Protected source inspection did not finish with verified observation.", "")
 	}
-	count, first, limitation := verifySourceScanReport(output, request, expected)
+	count, first, limitation := i.source.verifySourceScanReport(output, request, expected)
 	summary := fmt.Sprintf("Npm source profile checked %d selected members. Regular members outside the profile: %d. Rule locations measured: %d.", len(expected), outside, count)
 	if limitation != "" {
 		summary = "Protected source report is incomplete or does not match the verified input."
@@ -197,13 +207,15 @@ func (m sourceScanMember) reportKey(run string, digest domain.ContentDigest) str
 	return sourcewire.MemberKey(run, m.Subject, m.Member, m.Language, digest.String())
 }
 
-func verifySourceScanReport(body []byte, expected sourceScanRequest, expectedEntries map[string]artifactnpm.ArchiveEntry) (int, string, string) {
+func (s *sourceContentInspection) verifySourceScanReport(body []byte, expected sourceScanRequest, expectedEntries map[string]artifactnpm.ArchiveEntry) (int, string, string) {
 	const invalid = "S04_SOURCE_REPORT_INVALID"
-	report, err := sourcewire.DecodeReport(body, sourceContentProfile, expected.Run, len(expected.Members))
+	report, err := sourcewire.DecodeReport(body, s.ruleProfile, expected.Run, len(expected.Members))
 	if err != nil {
 		return 0, "", invalid
 	}
-	count, first, limitation := 0, "", ""
+	count, limitation := 0, ""
+	var first [len(sourceRules)]string
+	var totals [len(sourceRules)]int
 	for index, row := range report.Members {
 		member := expected.Members[index]
 		if row.Key != member.reportKey(expected.Run, expectedEntries[member.Member].Digest) ||
@@ -239,18 +251,26 @@ func verifySourceScanReport(body []byte, expected sourceScanRequest, expectedEnt
 		lastStart := -1
 		for _, finding := range row.Findings {
 			start, end := finding.Bytes.Start, finding.Bytes.End
-			if finding.Rule != sourceContentRule || start <= lastStart || end <= start || end > member.Size ||
+			rule := slices.Index(sourceRules[:], finding.Rule)
+			if rule < 0 || (s.ruleProfile == legacySourceProfile && rule != 0) || start <= lastStart || end <= start || end > member.Size ||
 				!member.runeBoundary(start) || !member.runeBoundary(end) {
 				return 0, "", invalid
 			}
 			lastStart = start
 			count++
-			if first == "" {
-				first = sourcewire.RuleLocation(sourceContentRule, member.Member, start, end)
+			totals[rule]++
+			if first[rule] == "" {
+				first[rule] = sourcewire.RuleLocation(finding.Rule, member.Member, start, end)
 			}
 		}
 	}
-	return count, first, limitation
+	var details []string
+	for rule, location := range first {
+		if location != "" {
+			details = append(details, fmt.Sprintf("%s Matches: %d.", location, totals[rule]))
+		}
+	}
+	return count, strings.Join(details, " "), limitation
 }
 
 func (s *sourceContentInspection) report(subject domain.AcquiredArtifact, limitation, summary, first string) (domain.InspectionReport, error) {

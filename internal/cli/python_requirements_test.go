@@ -4,12 +4,79 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/rahoney/heliopause/internal/application"
+	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/policy"
+	"github.com/rahoney/heliopause/internal/testutil/fakeworkflow"
 )
+
+type requirementsRefusal struct {
+	decision domain.Decision
+	closeErr error
+}
+
+func (r requirementsRefusal) EvaluateProjectSet(domain.InspectedProjectSet) (domain.PolicyDecision, error) {
+	return domain.NewPolicyDecision(r.decision, "fixture-policy", 1, []string{"FIXTURE_DECISION"})
+}
+
+func (r requirementsRefusal) InstallRequirements(ctx context.Context, request PythonRequirementsRequest) (PythonRequirementsOutcome, error) {
+	fake, _ := fakeworkflow.New(fakeworkflow.Safe)
+	service, err := application.NewProjectInspectService(fake, fake, fake, fake, policy.M3{}, r, domain.NewOperationID, domain.NewRunID)
+	if err != nil {
+		return PythonRequirementsOutcome{}, err
+	}
+	source, _ := domain.NewSourceID("pypi")
+	digest, _ := domain.NewSHA256Digest(strings.Repeat("a", 64))
+	control, _ := domain.NewProjectControlDigest("requirements.txt", digest)
+	snapshot, err := domain.NewDependencyFreeProjectSnapshot(request.Install, source, []domain.ProjectControlDigest{control}, digest)
+	if err != nil {
+		return PythonRequirementsOutcome{}, err
+	}
+	_, err = service.InspectProject(ctx, snapshot)
+	if r.closeErr != nil {
+		err = errors.Join(err, r.closeErr)
+	}
+	return PythonRequirementsOutcome{}, err
+}
+
+func TestRequirementsRefusalExitAndReport(t *testing.T) {
+	for _, tc := range []struct {
+		decision domain.Decision
+		closeErr error
+		exit     int
+	}{{domain.DecisionManualReview, nil, 10}, {domain.DecisionBlock, nil, 20}, {domain.DecisionManualReview, errors.New("close failed"), 1}} {
+		var buf bytes.Buffer
+		root, _ := New(&buf, io.Discard)
+		if err := AddPyPIInstallSourcesAndUpdates(root, map[string]Installer{"pypi": &uvClientRequestRecorder{}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := AddPythonRequirementsInstall(root, PipPackageClient, requirementsRefusal{tc.decision, tc.closeErr}); err != nil {
+			t.Fatal(err)
+		}
+		root.SetArgs([]string{"--output", "json", "pip", "install", "alpha", "beta", "--target", t.TempDir()})
+		err := root.ExecuteContext(context.Background())
+		var report cargoUpdateReport
+		var denial *application.ProjectPolicyFailure
+		var exit ExitError
+		if !errors.As(err, &denial) || json.Unmarshal(buf.Bytes(), &report) != nil || report.Policy == nil || report.Policy.Decision != string(tc.decision) || report.VerifiedSet != nil {
+			t.Fatalf("lost decision: %v %s", err, buf.String())
+		}
+		if tc.closeErr != nil {
+			if errors.As(err, &exit) || !errors.Is(err, tc.closeErr) || report.Status != "FAILED" || report.Error == nil {
+				t.Fatal("close failure was hidden", err)
+			}
+		} else if !errors.As(err, &exit) || exit.Code != tc.exit || report.Status != "NOT_PERFORMED" || report.Promotion != "NOT_PERFORMED" || report.Error != nil {
+			t.Fatalf("policy refusal became a publication or execution failure: %v %s", err, buf.String())
+		}
+	}
+}
 
 type requirementsRequestRecorder struct {
 	requests []PythonRequirementsRequest

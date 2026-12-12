@@ -38,8 +38,7 @@ type Finding struct {
 	} `json:"bytes"`
 }
 
-// RuleLocation describes the verified first match for the single-rule v1
-// profiles. These patterns request manual review with medium severity.
+// RuleLocation describes the verified first match for a medium severity v1 rule.
 func RuleLocation(rule, path string, start, end int) string {
 	return fmt.Sprintf("Rule %s v1 (medium), first at member path SHA-256 %x, bytes %d to %d.", rule, sha256.Sum256([]byte(path)), start, end)
 }

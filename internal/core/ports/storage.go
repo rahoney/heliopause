@@ -34,10 +34,9 @@ type StorageLease interface {
 	Close() error
 }
 
-// InspectionStorage records a trusted caller's input-specific completed-check
-// boundary, including static original-layout proofs and supporting inspection
-// inputs. It never approves installation; outer finalization waits for all
-// shared consumers and their guards/runtime closes.
+// InspectionStorage records whether inspection has finished using this input.
+// A proven pre-launch refusal can end use without completing the check. This
+// never approves installation. Outer finalization still waits for all consumers.
 type InspectionStorage interface {
 	NoteInspection(context.Context, domain.RunID, bool) error
 }

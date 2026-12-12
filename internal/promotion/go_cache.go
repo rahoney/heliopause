@@ -22,8 +22,10 @@ import (
 const (
 	maxGoProjectCacheBytes int64 = 512 << 20
 	maxGoProjectCacheFiles       = 20000
-	goCacheFileSyncBatch         = 4
-	goCacheReceipt               = "receipt.json"
+	// Bound open descriptors while sharing flushes across independent files.
+	// The directory pass still waits for every file and precedes publication.
+	goCacheFileSyncBatch = 32
+	goCacheReceipt       = "receipt.json"
 )
 
 // GoVerifiedCache has separate intake, Evidence and cache roots. Materialized

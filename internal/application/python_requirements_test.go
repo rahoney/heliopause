@@ -8,8 +8,50 @@ import (
 
 	"github.com/rahoney/heliopause/internal/application"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/policy"
 )
+
+func TestRequirementsPolicyRefusalWaitsForGuard(t *testing.T) {
+	for _, failure := range []string{"", "close"} {
+		graph := twoNodeGraphForSource(t, "pypi")
+		snapshot := inspectionProjectSnapshot(t, graph)
+		install, _ := domain.NewPythonVenvInstallContext(snapshot.Context().Target())
+		control, _ := domain.NewProjectControlFile("fixture.control", []byte("original"), true)
+		digest, _ := domain.NewProjectControlDigest(control.Name(), control.Digest())
+		snapshot, err := domain.NewProjectDependencySnapshot(install, snapshot.Source(), []domain.ProjectControlDigest{digest}, snapshot.Dependencies(), snapshot.GraphDigest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		controls := []domain.ProjectControlFile{control}
+		update, err := domain.NewProjectDependencyUpdateFromSnapshot(controls, controls, snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		producer := &cargoUpdateAdversePorts{newMultiInspectionPorts(t, graph), "second", "incomplete"}
+		inspector, err := application.NewProjectInspectService(producer, producer, producer, producer, policy.M3{}, policy.M4{}, domain.NewOperationID, domain.NewRunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pipeline := uvSyncPipeline{&projectUpdatePipeline{goDownloadPipeline: goDownloadPipeline{snapshot: snapshot, inspector: inspector, fail: failure, controls: controls}, update: update}}
+		service, err := application.NewPythonRequirementsService(pipeline, pipeline, pipeline, pipeline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storage := &workflowStorageUse{calls: &pipeline.calls}
+		set, noop, err := service.Install(ports.WithStorage(context.Background(), storage), install)
+		var refusal *application.ProjectPolicyFailure
+		if !errors.As(err, &refusal) || refusal.Decision().Decision() != domain.DecisionManualReview || set.Valid() || noop {
+			t.Fatalf("lost project refusal: %v", err)
+		}
+		if !reflect.DeepEqual(pipeline.calls, []string{"storage.begin", "guard", "resolve", "verify-1", "inspect", "close", "storage.end"}) {
+			t.Fatal(pipeline.calls)
+		}
+		if (err == refusal) != (failure == "") || (storage.causes[0] == nil) != (failure == "") || errors.Is(err, errDownloadBoundary) != (failure != "") {
+			t.Fatalf("guard outcome and policy mixed: %v %v", err, storage.causes)
+		}
+	}
+}
 
 func TestRequirementsWorkflowPreservesAllBoundariesAndExplicitNoop(t *testing.T) {
 	for _, empty := range []bool{false, true} {

@@ -19,6 +19,7 @@ import (
 
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/core/ports"
 	"github.com/rahoney/heliopause/internal/inspection/sourcewire"
 	"github.com/rahoney/heliopause/internal/sandbox"
 )
@@ -204,6 +205,8 @@ func TestRequiredPythonSourceCheckPrecedesWheelExecution(t *testing.T) {
 		{"forged", "S04_SOURCE_REPORT_INVALID", domain.ExecutionIncomplete, false},
 		{"unread", "S04_SOURCE_EXECUTION_INCOMPLETE", domain.ExecutionIncomplete, false},
 		{"runner failure", "S04_SOURCE_EXECUTION_INCOMPLETE", domain.ExecutionIncomplete, false},
+		{"missing image", "S04_SOURCE_IMAGE_UNAVAILABLE", domain.ExecutionIncomplete, false},
+		{"unproven close", "S04_SOURCE_EXECUTION_INCOMPLETE", domain.ExecutionIncomplete, false},
 		{"archive failure", "S04_SOURCE_ARCHIVE_UNAVAILABLE", domain.ExecutionNotExecuted, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -216,6 +219,13 @@ func TestRequiredPythonSourceCheckPrecedesWheelExecution(t *testing.T) {
 			supply, _ := domain.NewSHA256Digest(strings.Repeat("b", 64))
 			configured, err := base.WithSourceContent(func(_ context.Context, input io.Reader) ([]byte, error) {
 				called = true
+				imageErr := &ports.ScannerImageError{Cause: errors.New("image unavailable")}
+				if tc.name == "missing image" {
+					return nil, imageErr
+				}
+				if tc.name == "unproven close" {
+					return nil, errors.Join(imageErr, errors.New("close failed"))
+				}
 				report := pythonReport(run, subject, member, []byte(source))
 				if tc.name == "unread" {
 					return pythonReportBytes(t, report), nil
