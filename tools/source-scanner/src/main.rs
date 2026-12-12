@@ -29,6 +29,13 @@ const MAX_MEMBERS: usize = 10_000;
 const MAX_MEMBER_FINDINGS: usize = 32;
 const RULE_ID: &str = "JS_DECODE_TO_EVALUATION";
 const PATTERN: &str = "eval(atob($INPUT))";
+const JS_SERVICE_RULE_ID: &str = "JS_SERVICE_ENABLE";
+const JS_RULES: &[(&str, &str)] = &[
+    (RULE_ID, PATTERN),
+    ("JS_ENVIRONMENT_POST", "axios.post($URL, process.env)"),
+    ("JS_REMOTE_TEXT_EXECUTION", "eval(await (await fetch($URL)).text())"),
+    (JS_SERVICE_RULE_ID, "execFileSync($COMMAND, [$ACTION, $UNIT])"),
+];
 const PYTHON_RULE_ID: &str = "PYTHON_DECODE_TO_EVALUATION";
 const PYTHON_PATTERN: &str = "eval(base64.b64decode($INPUT))";
 const SERVICE_RULE_ID: &str = "PYTHON_SERVICE_ENABLE";
@@ -216,7 +223,7 @@ fn analyze_text(text: &str, language: SupportLang, rules: &[Rule], row: &mut Res
         let node = matched.get_node();
         for &&(_, id, ref pattern) in &active {
             let applies = match id {
-                SERVICE_RULE_ID => matches_service_enable(node, pattern),
+                SERVICE_RULE_ID | JS_SERVICE_RULE_ID => matches_service_enable(node, pattern),
                 HCL_RULE_ID => is_local_exec_argument(node) && (active.len() == 1 || node.matches(pattern)),
                 _ => active.len() == 1 || node.matches(pattern),
             };
@@ -245,7 +252,7 @@ fn matches_service_enable(node: &Node<'_, StrDoc<SupportLang>>, pattern: &Patter
     let Some(hit) = pattern.match_node(node.clone()) else {
         return false;
     };
-    // Python quote style does not change a plain string argument's value.
+    // Quote style does not change a plain string argument's value.
     let literal_is = |name, value: &str| {
         hit.get_env().get_match(name).is_some_and(|arg| {
             let text = arg.text();
@@ -283,6 +290,15 @@ fn valid_run(value: &str) -> bool {
 }
 
 fn rules(profile: &str) -> Result<Vec<Rule>, Box<dyn Error>> {
+    if profile == NPM_PROFILE {
+        let mut rules = Vec::new();
+        for language in [SupportLang::JavaScript, SupportLang::TypeScript, SupportLang::Tsx] {
+            for &(id, pattern) in JS_RULES {
+                rules.push((language, id, Pattern::try_new(pattern, language)?));
+            }
+        }
+        return Ok(rules);
+    }
     let definitions: &[_] = match profile {
         PYTHON_PROFILE => &[
             (SupportLang::Python, PYTHON_RULE_ID, PYTHON_PATTERN),
@@ -305,11 +321,6 @@ fn rules(profile: &str) -> Result<Vec<Rule>, Box<dyn Error>> {
         GO_PROFILE => &[(SupportLang::Go, GO_RULE_ID, GO_PATTERN)],
         RUST_PROFILE => &[(SupportLang::Rust, RUST_RULE_ID, RUST_PATTERN)],
         HCL_PROFILE => &[(SupportLang::Hcl, HCL_RULE_ID, HCL_PATTERN)],
-        NPM_PROFILE => &[
-            (SupportLang::JavaScript, RULE_ID, PATTERN),
-            (SupportLang::TypeScript, RULE_ID, PATTERN),
-            (SupportLang::Tsx, RULE_ID, PATTERN),
-        ],
         _ => return Err(io::Error::other("unknown source scan profile").into()),
     };
     Ok(definitions
@@ -583,7 +594,13 @@ mod tests {
 
     #[test]
     fn selects_one_profile_for_each_request() {
-        assert!(rules(NPM_PROFILE).unwrap().iter().all(|rule| rule.1 == RULE_ID));
+        let npm_rules = rules(NPM_PROFILE).unwrap();
+        for language in [SupportLang::JavaScript, SupportLang::TypeScript, SupportLang::Tsx] {
+            assert_eq!(
+                npm_rules.iter().filter(|r| r.0 == language).map(|r| r.1).collect::<Vec<_>>(),
+                [RULE_ID, "JS_ENVIRONMENT_POST", "JS_REMOTE_TEXT_EXECUTION", JS_SERVICE_RULE_ID]
+            );
+        }
         assert_eq!(rules(PYTHON_PROFILE).unwrap().iter().map(|rule| rule.1).collect::<Vec<_>>(), [PYTHON_RULE_ID, "PYTHON_ENVIRONMENT_POST", "PYTHON_REMOTE_TEXT_EXECUTION", "PYTHON_SERVICE_ENABLE"]);
         let mut npm = batch("javascript", "const x = 1;");
         for language in ["typescript", "tsx"] {
@@ -951,6 +968,39 @@ resource "terraform_data" "fixture" {
                 .to_string()
                 .contains("invalid or duplicate scan member")
         );
+    }
+
+    #[test]
+    fn npm_rules_distinguish_direct_actions_from_ordinary_uses() {
+        for language in ["javascript", "typescript", "tsx"] {
+            let text = concat!(
+                "async function sample() { /* 한글 */ ",
+                "axios.post(endpoint, process.env); ",
+                "eval(await (await fetch(endpoint)).text()); ",
+                "execFileSync('systemctl', ['enable', unit]); ",
+                "eval(atob(encoded)); }"
+            );
+            let report = scan(batch(language, text)).unwrap();
+            let row = &report.members[0];
+            assert_eq!(row.status, Status::Complete as u8);
+            let locations: Vec<_> = row.findings.iter()
+                .map(|hit| (hit.rule.as_str(), &text[hit.bytes.clone()])).collect();
+            assert_eq!(locations, [
+                ("JS_ENVIRONMENT_POST", "axios.post(endpoint, process.env)"),
+                ("JS_REMOTE_TEXT_EXECUTION", "eval(await (await fetch(endpoint)).text())"),
+                (JS_SERVICE_RULE_ID, "execFileSync('systemctl', ['enable', unit])"),
+                (RULE_ID, "eval(atob(encoded))"),
+            ]);
+            let ordinary = concat!(
+                "async function sample(){axios.post(endpoint,payload);",
+                "const mode=process.env.NODE_ENV;const text=await (await fetch(endpoint)).text();",
+                "execFileSync('systemctl',['status',unit]);execFileSync(other,['enable',unit]);",
+                "const decoded=atob(encoded);return text;}"
+            );
+            let clean = scan(batch(language, ordinary)).unwrap();
+            assert_eq!(clean.members[0].status, Status::Complete as u8);
+            assert!(clean.members[0].findings.is_empty());
+        }
     }
 
     #[test]

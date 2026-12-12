@@ -17,7 +17,7 @@ import tomllib
 TYPESCRIPT_GRAMMAR = "tree-sitter-typescript-0.23.2"
 PYTHON_GRAMMAR = "tree-sitter-python-0.25.0"
 PYTHON_CORRECTED_SHA256 = "ef3d5b4bd1c011773ce9fe553b2f71a9c8292f5776bb3ccbf3c085382bfe7051"
-PROFILE = "npm-source-rules-v1/ast-grep-0.51.3/ts-grammar-1"
+PROFILE = "npm-source-rules-v2/ast-grep-0.51.3/ts-grammar-1"
 
 
 def verified_input(path, expected, limit):

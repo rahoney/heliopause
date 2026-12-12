@@ -15,7 +15,68 @@ import (
 	"github.com/rahoney/heliopause/internal/core/domain"
 	"github.com/rahoney/heliopause/internal/inspection/sourcewire"
 	"github.com/rahoney/heliopause/internal/policy"
+	"github.com/rahoney/heliopause/internal/runtimeidentity"
 )
+
+func TestNPMRuleEvidenceAndPinnedLegacyProfile(t *testing.T) {
+	member := sourceScanMember{Member: "fixture.ts", Language: "typescript", Size: 100}
+	request := sourceScanRequest{Run: "run_" + strings.Repeat("a", 26), Members: []sourceScanMember{member}}
+	entry := artifactnpm.ArchiveEntry{Digest: nodeReadDigest(t, []byte(strings.Repeat("a", 100)))}
+	entries := map[string]artifactnpm.ArchiveEntry{member.Member: entry}
+	row := sourcewire.Result{Key: member.reportKey(request.Run, entry.Digest)}
+	for i, id := range sourceRules {
+		hit := sourcewire.Finding{Rule: id}
+		hit.Bytes.Start, hit.Bytes.End = i*10, i*10+9
+		row.Findings = append(row.Findings, hit)
+	}
+	base, err := NewInspector(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, legacy := range []bool{true, false} {
+		supply := nodeReadDigest(t, []byte("new scanner"))
+		if legacy {
+			supply, _ = domain.NewSHA256Digest(runtimeidentity.SourceScannerArchiveSHA256)
+		}
+		configured, err := base.WithSourceContent(func(context.Context, io.Reader) ([]byte, error) { return nil, nil }, supply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify := func(profile string, hits []sourcewire.Finding) (int, string, string) {
+			record := row
+			record.Findings = hits
+			body, err := json.Marshal(sourcewire.Report{Schema: sourcewire.Schema, Profile: profile, Run: request.Run, Members: []sourcewire.Result{record}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return configured.source.verifySourceScanReport(body, request, entries)
+		}
+		n, details, limit := verify(sourceContentProfile, row.Findings)
+		if legacy {
+			if limit == "" {
+				t.Fatal("legacy scanner claimed new coverage")
+			}
+			if _, _, limit := verify(legacySourceProfile, row.Findings); limit == "" {
+				t.Fatal("new rules accepted under the legacy profile")
+			}
+			if n, _, limit := verify(legacySourceProfile, row.Findings[:1]); n != 1 || limit != "" {
+				t.Fatal("legacy rule lost")
+			}
+			continue
+		}
+		if n != len(sourceRules) || limit != "" {
+			t.Fatal(n, limit)
+		}
+		for _, id := range sourceRules {
+			if !strings.Contains(details, id+" v1 (medium)") {
+				t.Fatal(details)
+			}
+		}
+		if _, _, limit := verify(legacySourceProfile, row.Findings[:1]); limit == "" {
+			t.Fatal("new scanner accepted a profile downgrade")
+		}
+	}
+}
 
 func TestSourceContentBindsArchiveAndRequiredPlan(t *testing.T) {
 	ctx := context.Background()
