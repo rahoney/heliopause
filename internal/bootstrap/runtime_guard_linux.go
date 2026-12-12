@@ -61,7 +61,7 @@ func newPyPIStaticInspector(ctx context.Context, intake string, target artifactp
 	if scan == nil {
 		return inspector, nil
 	}
-	return inspector.WithSourceContent(scan, supply)
+	return inspector.WithDistributionContent(scan, supply)
 }
 
 func newGoModuleInspector(ctx context.Context, intake string, executor *hosttool.Executor, observer *sandbox.ObserverSupervisor) (ports.Inspection, error) {

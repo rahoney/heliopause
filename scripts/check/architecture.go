@@ -219,6 +219,7 @@ func validateCurrentImports(modulePath string, packages []packageMetadata) []str
 			modulePath + "/internal/inspection/sourcewire": true,
 		},
 		modulePath + "/internal/inspection/pypi": {
+			modulePath + "/internal/inspection/content":    true,
 			modulePath + "/internal/core/ports":            true,
 			modulePath + "/internal/artifact/pypi":         true,
 			modulePath + "/internal/core/domain":           true,

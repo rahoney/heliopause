@@ -1,6 +1,7 @@
 package content
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"debug/elf"
@@ -56,6 +57,26 @@ func binaryFixture() []byte {
 	order.PutUint64(body[480:], 11)
 	copy(body[880:], []byte("\x00seg0\x00seg1\x00"))
 	return body
+}
+
+func TestWheelELFInventorySeparatesPackedSignalsFromCoverage(t *testing.T) {
+	inventory := NewWheelELFInventory(binaryArtifact(t))
+	body := binaryFixture()
+	copy(body[880:], "\x00UPX0\x00UPX1\x00")
+	copy(body[960:], "UPX!")
+	if _, err := inventory.Inspect(context.Background(), bytes.NewReader(body), int64(len(body)), "example/native.so", 0644); err != nil {
+		t.Fatal(err)
+	}
+	report, err := inventory.Report(true)
+	if err != nil || report.Executions()[0].Status() != domain.ExecutionIncomplete ||
+		len(report.Findings()) != 1 || !strings.Contains(report.Evidence()[0].Summary(), `"packed_members":1`) {
+		t.Fatal("packed extension must require review and incomplete coverage", report, err)
+	}
+	discarded, err := inventory.Report(false)
+	if err != nil || discarded.Executions()[0].Status() != domain.ExecutionNotExecuted ||
+		len(discarded.Findings()) != 0 || strings.Contains(discarded.Evidence()[0].Summary(), "extension_signals") {
+		t.Fatal("invalid traversal retained provisional extension results", discarded, err)
+	}
 }
 
 func TestBinaryFactsKeepLayoutSignalsSeparateFromPackedCoverage(t *testing.T) {

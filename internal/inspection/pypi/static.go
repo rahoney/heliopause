@@ -10,6 +10,7 @@ import (
 
 	artifactpypi "github.com/rahoney/heliopause/internal/artifact/pypi"
 	"github.com/rahoney/heliopause/internal/core/domain"
+	"github.com/rahoney/heliopause/internal/inspection/content"
 )
 
 const staticCheckProfileName = "pypi-static-archive-v1"
@@ -81,19 +82,11 @@ func (i *StaticInspector) inspect(ctx context.Context, artifact domain.AcquiredA
 	if i.source == nil {
 		return inspection, archive, nil
 	}
-	var content domain.InspectionReport
-	switch measured := inspection.(type) {
-	case artifactpypi.WheelInspection:
-		content, err = i.inspectSourceContent(ctx, artifact, measured.PythonSourceInventory())
-	case artifactpypi.SdistInspection:
-		content, err = i.inspectSourceContent(ctx, artifact, measured.PythonSourceInventory)
-	default:
-		content, err = i.source.report(artifact, domain.ExecutionNotExecuted, "S04_SOURCE_ARCHIVE_UNAVAILABLE", "Python source inspection requires a verified archive.", "")
-	}
+	distribution, err := i.inspectDistributionContent(ctx, artifact, inspection)
 	if err != nil {
 		return nil, archive, err
 	}
-	combined, err := domain.NewCompositeInspectionReport([]domain.InspectionReport{archive, content})
+	combined, err := domain.NewCompositeInspectionReport([]domain.InspectionReport{archive, distribution})
 	return inspection, combined, err
 }
 
@@ -285,7 +278,15 @@ func (i *StaticInspector) ExpectedChecks(ctx context.Context, artifact domain.Ac
 	if err != nil {
 		return nil, err
 	}
-	return []domain.CheckRequirement{requirement, source}, nil
+	checks := []domain.CheckRequirement{requirement, source}
+	if i.source.wheelELF && artifact.Identity().Variant() != "sdist" {
+		extensions, err := content.WheelELFChecks()
+		if err != nil {
+			return nil, err
+		}
+		checks = append(checks, extensions...)
+	}
+	return checks, nil
 }
 
 // Controlled policy values and the root lane are configuration, not artifact
