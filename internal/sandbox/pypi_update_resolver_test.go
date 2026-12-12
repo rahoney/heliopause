@@ -72,7 +72,7 @@ func emptyPyPIUpgradeDelta(t *testing.T) []byte {
 func pypiUpgradeResponses(t *testing.T) [][]byte {
 	t.Helper()
 	return [][]byte{
-		[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil,
+		[]byte("0123456789abcdef"), []byte("172.30.0.0/24"), []byte("0123456789abcdef"), nil, nil,
 		[]byte(runtimeidentity.PythonVersion + "\n"), []byte("pip " + runtimeidentity.PipVersion + " from pip\n"), []byte("cp314-cp314-manylinux_2_36_x86_64\n"), nil,
 		nil, emptyPyPIUpgradeDelta(t), nil, []byte(pypiResolverReportJSON()),
 		[]byte(pypiResolverSimpleJSON("child", "child-2.0-py3-none-any.whl", "")),
@@ -195,7 +195,7 @@ func TestPyTorchUpgradeResolverKeepsNamedDeadlineAndRejectsMissingResourceContex
 
 func TestPyPIUpgradeResolverDeadlinePreservesCauseAndConfirmedCleanup(t *testing.T) {
 	reference, install, control := frozenPyPIUpgradeFixture(t)
-	runner := &pypiUpgradeRecordingRunner{recordingRunner: recordingRunner{responses: pypiUpgradeResponses(t), waitForContext: true, waitForContextAt: 8}}
+	runner := &pypiUpgradeRecordingRunner{recordingRunner: recordingRunner{responses: pypiUpgradeResponses(t), waitForContext: true, waitForContextAt: 9}}
 	observer := &recordingObserver{reader: &traceReader{records: []TraceRecord{{Kind: "network-attempt", Bytes: 1}}}}
 	resolver, _ := NewPyPIResolver(runner, pypiStaticEndpoints{}, observer, availablePythonProbe, &recordingResolverPolicyService{})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
